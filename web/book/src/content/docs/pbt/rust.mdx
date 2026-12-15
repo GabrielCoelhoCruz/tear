@@ -72,7 +72,7 @@ fn reverse_roundtrip() {
 ```
 
 - `property(generator, |cx, value| …)` takes a generator (or a tuple of up to eight generators) and a closure. The closure gets a context `cx`, then the generated value.
-- `.check()` runs pinned examples, saved failures, 100 random cases and, if one fails, the shrinker. It panics with the failure report, so `cargo test` shows it as a failed test.
+- `.check()` runs pinned examples, saved failures, 100 random cases and, if one fails, the shrinker. It panics with the failure report, so `cargo test` shows it as a failed test. The panic's `panicked at` location is your `.check()` call, or the `#[tear_pbt::test]` line, so editors and CI annotations point at the test. Only `check_async().await` still panics inside tear, because Rust can't pass the caller's location through an `async fn`.
 - `#[tear_pbt::test]` marks the function as a test and applies any options you give it (see [Configuration](#configuration)).
 
 When the inputs have `Arbitrary` types, you can skip the builder and take them as parameters:
