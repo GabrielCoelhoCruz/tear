@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { runInNewContext } from "node:vm";
 import {
   type Host,
   type HostScheduler,
@@ -313,6 +314,32 @@ describe("serveTestsOn: a test host over its local hosts", () => {
     const prefix = "reply to app/app (sent in step 1): ";
     const message = (got[2] as { error: { message: string } }).error.message;
     expect(message.startsWith(prefix)).toBe(true);
+    expect(message.length - prefix.length).toBe(4096);
+    expect(message.endsWith("…")).toBe(true);
+  });
+
+  test("a reply hook throwing a cross-realm error or a long plain object reads like any thrown value", async () => {
+    let thrown: unknown;
+    const app = counter();
+    const t: Test<number, undefined, { app: typeof app }> = {
+      kind: "tear-test",
+      id: "foreign",
+      hosts: { app },
+      choices: () => [],
+      act(w, action) {
+        w.hosts.app.send(action);
+      },
+      reply() {
+        throw thrown;
+      },
+    };
+    const prefix = "reply to app/app (sent in step 1): ";
+    thrown = runInNewContext('new TypeError("inner", { cause: new Error("root") })');
+    const foreign = await run([t], [open(1), act(2, 1), reply(3)]);
+    expect((foreign[2] as { error: { message: string } }).error.message).toBe(prefix + "TypeError: inner\ncaused by: root");
+    thrown = { message: "x".repeat(5000) };
+    const long = await run([t], [open(1), act(2, 1), reply(3)]);
+    const message = (long[2] as { error: { message: string } }).error.message;
     expect(message.length - prefix.length).toBe(4096);
     expect(message.endsWith("…")).toBe(true);
   });

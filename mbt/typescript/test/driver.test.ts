@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { runInNewContext } from "node:vm";
 import {
   FrameReassembler,
   decodeDriverReply,
@@ -536,6 +537,29 @@ describe("the driver protocol", () => {
       { op: "choices", world: world(0) },
     ]);
     const message = (replies[1] as { error: { message: string } }).error.message;
+    expect(message).toHaveLength(4096);
+    expect(message.endsWith("…")).toBe(true);
+  });
+
+  test("a hook throwing a cross-realm error or a long plain object reads like any thrown value", async () => {
+    let thrown: unknown;
+    const throwing = declare({
+      id: "foreign",
+      hosts: { a: host },
+      choices: () => {
+        throw thrown;
+      },
+    });
+    const ops = [
+      { op: "open", seed: 1n, bug: null },
+      { op: "choices", world: world(0) },
+    ] as const;
+    thrown = runInNewContext('new TypeError("inner", { cause: new Error("root") })');
+    const foreign = await run(throwing, [...ops]);
+    expect(foreign[1]).toMatchObject({ ok: false, error: { kind: "defect", message: "TypeError: inner\ncaused by: root" } });
+    thrown = { message: "x".repeat(5000) };
+    const long = await run(throwing, [...ops]);
+    const message = (long[1] as { error: { message: string } }).error.message;
     expect(message).toHaveLength(4096);
     expect(message.endsWith("…")).toBe(true);
   });
