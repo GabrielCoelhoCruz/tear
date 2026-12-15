@@ -505,6 +505,24 @@ describe("the driver protocol", () => {
     expect(closed).toMatchObject({ ok: false, error: { kind: "not-open" } });
   });
 
+  test("a thrown error's cause chain is part of the defect's message", async () => {
+    const caused = declare({
+      id: "caused",
+      hosts: { a: host },
+      choices: () => {
+        throw new Error("Failed query: select 1", { cause: Object.assign(new Error("deadlock detected"), { code: "40P01" }) });
+      },
+    });
+    const replies = await run(caused, [
+      { op: "open", seed: 1n, bug: null },
+      { op: "choices", world: world(0) },
+    ]);
+    expect(replies[1]).toMatchObject({
+      ok: false,
+      error: { kind: "defect", message: "Failed query: select 1\ncaused by: deadlock detected (code 40P01)" },
+    });
+  });
+
   test("close ends the trial", async () => {
     const replies = await run(chat, [
       { op: "open", seed: 1n, bug: null },

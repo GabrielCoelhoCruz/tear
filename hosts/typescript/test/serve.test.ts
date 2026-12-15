@@ -265,6 +265,36 @@ describe("serveTestsOn: a test host over its local hosts", () => {
     });
   });
 
+  test("a thrown error's cause chain reaches the failure, from act and from reply", async () => {
+    const app = counter();
+    const deadlock = Object.assign(new Error("deadlock detected"), { code: "40P01" });
+    const t: Test<number, undefined, { app: typeof app }> = {
+      kind: "tear-test",
+      id: "caused",
+      hosts: { app },
+      choices: () => [],
+      act(w, action) {
+        if (action === 0) throw new Error("Failed query: update accounts", { cause: deadlock });
+        w.hosts.app.send(action);
+      },
+      reply() {
+        throw new Error("Failed query: select balance", { cause: deadlock });
+      },
+    };
+    const got = await run([t], [open(1), act(2, 0), act(3, 1), reply(4)]);
+    expect(got[1]).toMatchObject({
+      ok: false,
+      error: { kind: "defect", message: "Failed query: update accounts\ncaused by: deadlock detected (code 40P01)" },
+    });
+    expect(got[3]).toMatchObject({
+      ok: false,
+      error: {
+        kind: "defect",
+        message: "reply to app/app (sent in step 2): Failed query: select balance\ncaused by: deadlock detected (code 40P01)",
+      },
+    });
+  });
+
   test("a concurrent step starts every send in one tick, and replies arrive in completion order", async () => {
     const order: string[] = [];
     const slow = host<{ log: string[] }, string, string>({

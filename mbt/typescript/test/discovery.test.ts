@@ -225,6 +225,17 @@ export function mount(root: HTMLElement) { root.textContent = ""; }
     expect(error).not.toBe("Bundle failed");
   });
 
+  test("a top-level await that throws is the listing's error, with its cause chain", async () => {
+    const file = put(
+      "startup.tear.ts",
+      'import { test } from "@tear/mbt";\n' +
+        'await Promise.reject(new Error("service did not start", { cause: Object.assign(new Error("connect refused"), { code: "ECONNREFUSED" }) }));\n' +
+        'export default test({ id: "m", choices: () => [] });\n',
+    );
+    const { out } = await list(file);
+    expect(out["error"]).toBe("service did not start\ncaused by: connect refused (code ECONNREFUSED)");
+  });
+
   test("a file with no tests says what to export", async () => {
     const file = put("empty.tear.ts", "export const helper = 1;\n");
     const { out } = await list(file);

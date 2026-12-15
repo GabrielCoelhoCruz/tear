@@ -154,6 +154,84 @@ describe("an app's error keeps its type, message and stack", () => {
   });
 });
 
+describe("an error's cause chain follows its message", () => {
+  const coded = (message: string, code: unknown, cause?: unknown) =>
+    Object.assign(new Error(message, cause === undefined ? undefined : { cause }), { code });
+
+  test("each cause is a caused-by line with its type and its code", () => {
+    const query = new Error("Failed query: update accounts", { cause: coded("deadlock detected", "40P01") });
+    expect(thrownMessage(query)).toBe("Failed query: update accounts\ncaused by: deadlock detected (code 40P01)");
+    const nested = new TypeError("a", { cause: new RangeError("b", { cause: "c" }) });
+    expect(thrownMessage(nested)).toBe("TypeError: a\ncaused by: RangeError: b\ncaused by: c");
+    expect(thrownMessage(new Error("write", { cause: coded("lock wait", 1205) }))).toBe("write\ncaused by: lock wait (code 1205)");
+  });
+
+  test("a code the text already holds, an empty code and no cause add nothing", () => {
+    const refused = coded("connect ECONNREFUSED 127.0.0.1:5432", "ECONNREFUSED");
+    expect(thrownMessage(new Error("pool", { cause: refused }))).toBe("pool\ncaused by: connect ECONNREFUSED 127.0.0.1:5432");
+    expect(thrownMessage(new Error("pool", { cause: coded("closed", "") }))).toBe("pool\ncaused by: closed");
+    expect(thrownMessage(coded("top", "E1"))).toBe("top");
+    expect(thrownMessage(new Error("none", { cause: undefined }))).toBe("none");
+  });
+
+  test("a cause the message already quotes is left out, its own causes kept", () => {
+    const inner = new TypeError("bad stop", { cause: new Error("socket closed") });
+    const wrapped = new Error(`stop failed: TypeError: bad stop`, { cause: inner });
+    expect(thrownMessage(wrapped)).toBe("stop failed: TypeError: bad stop\ncaused by: socket closed");
+  });
+
+  test("a cycle stops at the first repeat, and a long chain at eight causes", () => {
+    const a = new Error("a");
+    const b = new Error("b", { cause: a });
+    (a as { cause?: unknown }).cause = b;
+    expect(thrownMessage(a)).toBe("a\ncaused by: b");
+    const self = new Error("self");
+    (self as { cause?: unknown }).cause = self;
+    expect(thrownMessage(self)).toBe("self");
+    let deep: Error = new Error("cause 20");
+    for (let i = 19; i >= 0; i--) deep = new Error(`cause ${i}`, { cause: deep });
+    const lines = thrownMessage(deep).split("\n");
+    expect(lines).toHaveLength(9);
+    expect(lines[8]).toBe("caused by: cause 8");
+  });
+
+  test("an unreadable cause or code never throws, and the whole message stays capped", () => {
+    const hidden = new Error("outer");
+    Object.defineProperty(hidden, "cause", { get: () => { throw new Error("no cause"); } });
+    expect(thrownMessage(hidden)).toBe("outer");
+    const badCode = new Error("inner");
+    Object.defineProperty(badCode, "code", { get: () => { throw new Error("no code"); } });
+    expect(thrownMessage(new Error("outer", { cause: badCode }))).toBe("outer\ncaused by: inner");
+    const huge = thrownMessage(new Error("outer", { cause: new Error("x".repeat(10_000)) }));
+    expect(huge).toHaveLength(4096);
+    expect(huge.startsWith("outer\ncaused by: xxx")).toBe(true);
+  });
+
+  test("an act or a stop throwing with a cause replies with the chain, once", async () => {
+    const h = track(
+      drive(
+        js<null>({
+          runtime: builtins(),
+          start: () => null,
+          act: () => {
+            throw new Error("Failed query: update accounts", { cause: coded("deadlock detected", "40P01") });
+          },
+          stop: () => {
+            throw new TypeError("bad stop", { cause: new Error("socket closed") });
+          },
+        }),
+        "app",
+      ),
+    );
+    ok(await h.open());
+    const act = failed(await h.act({}));
+    expect(act.error.message).toBe("Failed query: update accounts\ncaused by: deadlock detected (code 40P01)");
+    frames(act.error.stack);
+    const close = failed(await h.close());
+    expect(close.error.message).toBe("js(): stop on node app failed: TypeError: bad stop\ncaused by: socket closed");
+  });
+});
+
 describe("whatever is thrown, the host still replies", () => {
   const nasty = (): unknown[] => {
     const throwingToString = { toString: () => { throw new Error("no toString"); } };
