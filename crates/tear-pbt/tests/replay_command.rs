@@ -118,6 +118,8 @@ fn the_printed_replay_command_runs_only_the_failing_test_from_a_workspace_root()
         .all(|name| manifest.contains(&format!("name = \"{name}\"")))
             && read("app-core/src/lib.rs").contains("fn same_name")
             && read("app-core/benches/nightly.rs").contains("#![feature(test)]")
+            && read("app-core/examples/demo.rs").contains("mod common;")
+            && read("app-core/benches/plain-bench.rs").contains("mod common;")
             && read("examples/ex-core/Cargo.toml").contains("path = \"src/custom_bin.rs\""),
         "the replay fixture changed"
     );
@@ -180,12 +182,24 @@ fn the_printed_replay_command_runs_only_the_failing_test_from_a_workspace_root()
             "--bench plain-bench bench_plain_round_trip",
             "cargo test -p app-core --bench plain-bench bench_plain_round_trip -- --exact",
         ),
-        // A property built in `tests/common/mod.rs`, which isn't a target: no target, so no
-        // bench is built either, and `benches/nightly.rs` would fail on stable.
+        // A property built in `tests/common/mod.rs`: the running binary is `it-one`, and the
+        // bench that only builds on nightly is left alone.
         (
             "app-core",
             "--test it-one helper_round_trip",
-            "cargo test -p app-core helper_round_trip -- --exact",
+            "cargo test -p app-core --test it-one helper_round_trip -- --exact",
+        ),
+        // `mod common;` in `examples/demo.rs` reaches `examples/common/mod.rs`, beside it.
+        (
+            "app-core",
+            "--example demo tests::ex_helper_round_trip",
+            "cargo test -p app-core --example demo tests::ex_helper_round_trip -- --exact",
+        ),
+        // The same for a bench: `benches/plain-bench.rs` and `benches/common/mod.rs`.
+        (
+            "app-core",
+            "--bench plain-bench bench_helper_round_trip",
+            "cargo test -p app-core --bench plain-bench bench_helper_round_trip -- --exact",
         ),
         // A `[[bin]]` at `src/custom_bin.rs` in a package that sits under `examples/`.
         (

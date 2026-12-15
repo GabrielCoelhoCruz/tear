@@ -144,7 +144,15 @@ impl RunEnv for StdEnv {
             &declared_targets(&manifest),
             &file,
             exe_crate.as_deref(),
-            |path| dir.join(path).is_file(),
+            |sub| {
+                fs::read_dir(dir.join(sub))
+                    .map(|entries| {
+                        entries
+                            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            },
         )
     }
 
