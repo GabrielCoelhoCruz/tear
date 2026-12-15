@@ -371,7 +371,7 @@ fn properties_without_id_emit_runnable_replay_commands_and_keep_seed_on_replay()
 
     // `#[tear_pbt::test]` knows its package and test target at compile time, so the command
     // builds and runs this one test binary and only the test with exactly this name.
-    // A plain `#[test]` knows only its package at run time.
+    // A plain `#[test]` knows only its package at run time, so it selects every target.
     for (expected_filter, expected_cmd) in [
         (
             "root_builder_without_id",
@@ -383,7 +383,7 @@ fn properties_without_id_emit_runnable_replay_commands_and_keep_seed_on_replay()
         ),
         (
             "plain_test_builder_without_id",
-            "cargo test -p tear-pbt plain_test_builder_without_id -- --exact",
+            "cargo test -p tear-pbt --all-targets plain_test_builder_without_id -- --exact",
         ),
     ] {
         // 1. Trigger initial failure in child test process

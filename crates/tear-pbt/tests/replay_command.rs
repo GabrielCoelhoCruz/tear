@@ -1,7 +1,10 @@
-//! The printed replay command, run as a user runs it: from the root of the two-package workspace in
-//! `tests/fixtures/replay-workspace`, where every target has a test named `round_trip`.
+//! The printed replay command, run as a user runs it: pasted into a shell at the root of the
+//! two-package workspace in `tests/fixtures/replay-workspace`, where most targets have a test
+//! named `round_trip` and the lib shares `same_name` with a custom `[[test]]`.
+// The printed command can quote a glob for the shell, so it's run through `sh`.
+#![cfg(unix)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const BUG: &str = "TEAR_REPLAY_FIXTURE_BUG";
@@ -10,15 +13,20 @@ fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay-workspace")
 }
 
-/// `cargo` in the fixture, with the planted bug on and no outer `PBT_*` settings.
-fn cargo(args: &[&str], replay: Option<&str>) -> Output {
+/// `sh -c <script>` in the fixture, with the planted bug on and no outer `PBT_*` settings. The
+/// script calls cargo as `$CARGO`.
+fn sh(script: &str, replay: Option<&str>) -> Output {
     // A target directory of its own: the outer cargo test holds the one it builds into.
     let outer_target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
-    let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    cmd.args(args)
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", script])
         .current_dir(fixture())
+        .env(
+            "CARGO",
+            std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+        )
         .env(
             "CARGO_TARGET_DIR",
             outer_target.join("pbt-replay-workspace"),
@@ -32,7 +40,7 @@ fn cargo(args: &[&str], replay: Option<&str>) -> Output {
     if let Some(token) = replay {
         cmd.env("PBT_REPLAY", token);
     }
-    cmd.output().expect("run cargo in the replay fixture")
+    cmd.output().expect("run sh in the replay fixture")
 }
 
 fn text(out: &Output) -> String {
@@ -52,78 +60,115 @@ fn tests_run(output: &str) -> usize {
         .sum()
 }
 
+/// Fails the planted bug with `first` (cargo arguments), then runs the replay line it printed.
+/// `Err` says what went wrong, so every case is checked before the test fails.
+fn replay_case(first: &str, expected: &str) -> Result<(), String> {
+    let output = text(&sh(
+        &format!("\"$CARGO\" test -q -p app-core {first} -- --exact"),
+        None,
+    ));
+    let line = output
+        .lines()
+        .find(|l| l.trim_start().starts_with("Replay natively:"))
+        .ok_or_else(|| {
+            format!("`{first}`: the planted bug must fail and print a replay:\n{output}")
+        })?;
+    let (token, printed) = line
+        .split("PBT_REPLAY=")
+        .nth(1)
+        .and_then(|rhs| rhs.split_once(' '))
+        .ok_or_else(|| format!("expected PBT_REPLAY=<token> <command>, got: {line}"))?;
+    let printed = printed.trim();
+    if printed != expected {
+        return Err(format!("`{first}` printed\n  {printed}\nnot\n  {expected}"));
+    }
+
+    let args = printed
+        .strip_prefix("cargo ")
+        .ok_or_else(|| format!("not a cargo command: {printed}"))?;
+    let replay = sh(&format!("\"$CARGO\" {args}"), Some(token));
+    let output = text(&replay);
+    let problem = if replay.status.success() {
+        "passed, but the failure must happen again"
+    } else if !output.contains("Minimal counterexample:\n    10") {
+        "didn't reproduce the counterexample"
+    } else if tests_run(&output) != 1 {
+        "didn't run exactly the one failing test"
+    } else if output.contains("ReplayMismatch") {
+        "reached another property, which refused the token"
+    } else {
+        return Ok(());
+    };
+    Err(format!("`{printed}` {problem}:\n{output}"))
+}
+
 #[test]
 fn the_printed_replay_command_runs_only_the_failing_test_from_a_workspace_root() {
-    let source = std::fs::read_to_string(fixture().join("app-core/tests/it-one.rs"))
-        .expect("read the fixture");
+    let manifest = std::fs::read_to_string(fixture().join("app-core/Cargo.toml"))
+        .expect("read the fixture manifest");
+    let lib = std::fs::read_to_string(fixture().join("app-core/src/lib.rs"))
+        .expect("read the fixture lib");
     assert!(
-        source.contains("planted bug") && source.contains("fn plain_round_trip"),
+        manifest.contains("name = \"custom-dupe\"")
+            && manifest.contains("path = \"src/custom_example.rs\"")
+            && lib.contains("fn same_name")
+            && fixture().join("other/src/lib.rs").exists(),
         "the replay fixture changed"
-    );
-    assert!(
-        Path::new(&fixture().join("other/src/lib.rs")).exists(),
-        "the replay fixture lost its second package"
     );
 
     // How each failure is first run, and the command it must print.
     let cases = [
         // `#[tear_pbt::test]` in the lib's `mod tests`.
         (
-            vec!["--lib", "tests::round_trip"],
+            "--lib tests::round_trip",
             "cargo test -p app-core --lib tests::round_trip -- --exact",
         ),
         // In `src/bin/tool-x.rs`: the bin keeps its hyphen.
         (
-            vec!["--bin", "tool-x", "tests::round_trip"],
+            "--bin tool-x tests::round_trip",
             "cargo test -p app-core --bin tool-x tests::round_trip -- --exact",
         ),
         // In `tests/it-one.rs`: the target is `it-one`, not the crate name `it_one`.
         (
-            vec!["--test", "it-one", "round_trip"],
+            "--test it-one round_trip",
             "cargo test -p app-core --test it-one round_trip -- --exact",
         ),
-        // A builder in a plain `#[test]` knows only its package: no guessed target.
+        // In `examples/demo.rs`: `cargo test` alone builds no example.
         (
-            vec!["--test", "it-one", "plain_round_trip"],
-            "cargo test -p app-core plain_round_trip -- --exact",
+            "--example demo tests::example_round_trip",
+            "cargo test -p app-core --example demo tests::example_round_trip -- --exact",
+        ),
+        // `[[test]] name = "custom-dupe"` at `tests/custom_path.rs`, whose `same_name` the lib
+        // has too: anything but this one target meets the lib's `same_name` first.
+        (
+            "--test custom-dupe same_name",
+            "cargo test -p app-core --test 'custom?dupe' same_name -- --exact",
+        ),
+        // `[[example]]` at `src/custom_example.rs`: it could be a bin, so every target.
+        (
+            "--example custom-example tests::custom_example_round_trip",
+            "cargo test -p app-core --all-targets tests::custom_example_round_trip -- --exact",
+        ),
+        // A builder in a plain `#[test]` knows only its package: every target.
+        (
+            "--test it-one plain_round_trip",
+            "cargo test -p app-core --all-targets plain_round_trip -- --exact",
+        ),
+        // A plain `#[test]` in `benches/`, which `cargo test` alone doesn't build.
+        (
+            "--bench plain-bench bench_plain_round_trip",
+            "cargo test -p app-core --all-targets bench_plain_round_trip -- --exact",
         ),
     ];
-    for (select, expected) in cases {
-        let mut args = vec!["test", "-q", "-p", "app-core"];
-        args.extend(&select);
-        args.extend(["--", "--exact"]);
-        let first = text(&cargo(&args, None));
-        let line = first
-            .lines()
-            .find(|l| l.trim_start().starts_with("Replay natively:"))
-            .unwrap_or_else(|| panic!("the planted bug must fail and print a replay:\n{first}"));
-        let (token, printed) = line
-            .split("PBT_REPLAY=")
-            .nth(1)
-            .and_then(|rhs| rhs.split_once(' '))
-            .expect("PBT_REPLAY=<token> <command>");
-        assert_eq!(printed.trim(), expected, "the printed replay command");
-
-        let words: Vec<&str> = printed.split_whitespace().collect();
-        assert_eq!(words[0], "cargo");
-        let replay = cargo(&words[1..], Some(token));
-        let output = text(&replay);
-        assert!(
-            !replay.status.success(),
-            "replaying `{printed}` must fail again:\n{output}"
-        );
-        assert!(
-            output.contains("Minimal counterexample:\n    10"),
-            "replaying `{printed}` must reproduce the counterexample:\n{output}"
-        );
-        assert_eq!(
-            tests_run(&output),
-            1,
-            "`{printed}` from the workspace root must run exactly the failing test:\n{output}"
-        );
-        assert!(
-            !output.contains("ReplayMismatch"),
-            "`{printed}` must not reach another property that refuses the token:\n{output}"
-        );
-    }
+    let failures: Vec<String> = cases
+        .iter()
+        .filter_map(|(first, expected)| replay_case(first, expected).err())
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} replay commands are wrong:\n\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n\n")
+    );
 }

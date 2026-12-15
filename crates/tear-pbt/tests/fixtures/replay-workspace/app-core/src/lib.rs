@@ -1,6 +1,11 @@
 //! Each property fails only when `TEAR_REPLAY_FIXTURE_BUG=1`. `round_trip_more` shares a prefix
 //! with `round_trip`, so a command without `--exact` would run it too.
 
+/// Shares its name with the `custom-dupe` test's failing `same_name`, and passes.
+#[cfg(test)]
+#[tear_pbt::test(seed = 1)]
+fn same_name(_cx: &mut tear_pbt::prelude::PropCx, _x: u8) {}
+
 #[cfg(test)]
 mod tests {
     use tear_pbt::prelude::*;

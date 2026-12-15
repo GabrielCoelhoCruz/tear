@@ -6,3 +6,13 @@ publish = false
 
 [dev-dependencies]
 tear-pbt = { path = "../../../.." }
+
+# A custom name that is not its file's name, and has a hyphen: `CARGO_CRATE_NAME` is `custom_dupe`.
+[[test]]
+name = "custom-dupe"
+path = "tests/custom_path.rs"
+
+# An example at a path that could as well hold a bin.
+[[example]]
+name = "custom-example"
+path = "src/custom_example.rs"
