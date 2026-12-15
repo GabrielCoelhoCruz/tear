@@ -1,6 +1,8 @@
 //! An integration test whose file name has a hyphen: cargo names the target `it-one`, while
 //! `CARGO_CRATE_NAME` is `it_one`.
 
+mod common;
+
 use tear_pbt::prelude::*;
 
 #[tear_pbt::test(seed = 1)]
@@ -18,4 +20,10 @@ fn plain_round_trip() {
     })
     .seed(1)
     .check();
+}
+
+/// A property built in a helper module: its target is unknown, so the command names none.
+#[test]
+fn helper_round_trip() {
+    common::check_helper();
 }

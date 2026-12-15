@@ -7,6 +7,7 @@
 //! entropy, the clock and stdout.
 
 use crate::failure_db::FailureDbEntry;
+use crate::runner::cargo_target::CargoTarget;
 use crate::runner::profile::EnvOverrides;
 use std::panic::Location;
 
@@ -73,6 +74,13 @@ pub trait RunEnv {
     /// `None`: `file:line`.
     fn identity(&mut self, caller: &Location<'static>) -> Option<(String, String)> {
         let _ = caller;
+        None
+    }
+
+    /// The cargo target that compiles `file` (a test's `file!()`), for the replay command.
+    /// `None`: the command names no target.
+    fn cargo_target(&mut self, file: &str) -> Option<CargoTarget> {
+        let _ = file;
         None
     }
 

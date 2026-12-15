@@ -1,6 +1,7 @@
 //! Plain property builder and 5-phase execution engine (§5, §8, §12).
 
 pub mod async_run;
+pub mod cargo_target;
 pub mod coverage;
 pub mod cx;
 pub mod drive;
@@ -11,6 +12,9 @@ pub mod run;
 pub mod run_report;
 pub mod target;
 
+pub use cargo_target::{
+    resolve_cargo_target, CargoReplay, CargoTarget, DeclaredTarget, TargetKind,
+};
 pub use coverage::{
     coverage_status, wilson, CoverageResult, CoverageStatus, COVERAGE_BATCH, COVERAGE_CAP_FACTOR,
     COVERAGE_TOLERANCE, COVERAGE_Z,
@@ -22,8 +26,8 @@ pub use drive::{
 };
 pub use env::{FailureStore, NoEnv, RunEnv, ShrinkPanicGuard};
 pub use profile::{
-    cargo_target, cargo_test_command, current_attr_defaults, derive_test_id, lookup_profile,
-    register_profile, with_attr_defaults, AttrDefaults, CargoTarget, EnvOverrides, Profile,
+    current_attr_defaults, derive_test_id, lookup_profile, register_profile, with_attr_defaults,
+    AttrDefaults, EnvOverrides, Profile,
 };
 pub use report::{FailureReport, SecondaryFailureSummary};
 pub use run::{Need, Next, PropertyRun, Reply};
@@ -91,12 +95,12 @@ where
     G: PropInput,
 {
     let caller = std::panic::Location::caller();
-    let (test_id, replay_cmd, named) = match profile::attr_identity() {
-        Some((id, cmd)) => (id, cmd, true),
+    let (test_id, replay_cmd, cargo_replay, named) = match profile::attr_identity() {
+        Some((id, replay)) => (id, replay.command(None), Some(replay), true),
         None => {
             let id = format!("{}:{}", caller.file(), caller.line());
             let cmd = format!("cargo test {id}");
-            (id, cmd, false)
+            (id, cmd, None, false)
         }
     };
     let mut prop = Property {
@@ -105,6 +109,7 @@ where
         named,
         caller,
         replay_cmd: Some(replay_cmd),
+        cargo_replay,
         property_id: "default".to_owned(),
         title: String::new(),
         profile: Profile::pr_plain(),
@@ -201,6 +206,8 @@ pub struct Property<G: PropInput, F, E = NoEnv, K = SyncBody> {
     named: bool,
     caller: &'static std::panic::Location<'static>,
     pub(crate) replay_cmd: Option<String>,
+    /// How `#[tear_pbt::test]` replays this test, once the environment names its target.
+    cargo_replay: Option<CargoReplay>,
     property_id: String,
     title: String,
     profile: Profile,
@@ -234,6 +241,7 @@ where
 
     pub fn replay_command(mut self, cmd: impl Into<String>) -> Self {
         self.replay_cmd = Some(cmd.into());
+        self.cargo_replay = None;
         self
     }
 
@@ -392,6 +400,7 @@ where
             named: self.named,
             caller: self.caller,
             replay_cmd: self.replay_cmd,
+            cargo_replay: self.cargo_replay,
             property_id: self.property_id,
             title: self.title,
             profile: self.profile,
@@ -472,9 +481,15 @@ where
     G: PropInput,
 {
     /// Gives the property its test id and replay command, when it has neither: the environment's
-    /// name for this call site, or the `file:line` id it was built with.
+    /// name for this call site, or the `file:line` id it was built with. A `#[tear_pbt::test]`
+    /// replay command gets the target the environment finds for its file.
     fn identify<Env: RunEnv + ?Sized>(&mut self, env: &mut Env) {
-        if !self.named {
+        if let Some(replay) = &self.cargo_replay {
+            if let Some(file) = &replay.file {
+                let target = env.cargo_target(file);
+                self.replay_cmd = Some(replay.command(target.as_ref()));
+            }
+        } else if !self.named {
             if let Some((id, cmd)) = env.identity(self.caller) {
                 self.test_id = id;
                 self.replay_cmd = Some(cmd);

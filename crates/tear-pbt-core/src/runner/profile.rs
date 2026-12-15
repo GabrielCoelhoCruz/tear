@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use super::cargo_target::CargoReplay;
+
 /// Execution profile configuration (§5.2).
 #[derive(Clone, Debug)]
 pub struct Profile {
@@ -111,9 +113,8 @@ pub fn lookup_profile(name: &str) -> Option<Profile> {
 pub struct AttrDefaults {
     pub test_id: Option<String>,
     pub test_filter: Option<String>,
-    /// The package and target the test was compiled in, for the replay command.
+    /// The package the test was compiled in, for the replay command.
     pub package: Option<String>,
-    pub cargo_target: Option<CargoTarget>,
     /// The macro's `file!()`, for the replay token's identity (§7.1.1).
     pub test_file: Option<String>,
     pub profile: Option<String>,
@@ -137,94 +138,16 @@ pub fn derive_test_id(module_path: &str, fn_name: &str) -> String {
     }
 }
 
-/// The test id and replay command `#[tear_pbt::test]` declared for the running test, if any.
-pub(crate) fn attr_identity() -> Option<(String, String)> {
+/// The test id `#[tear_pbt::test]` declared for the running test, and how to replay it, if any.
+pub(crate) fn attr_identity() -> Option<(String, CargoReplay)> {
     let defs = current_attr_defaults()?;
-    let filter = defs.test_filter.or_else(|| defs.test_id.clone())?;
-    let cmd = cargo_test_command(defs.package.as_deref(), defs.cargo_target.as_ref(), &filter);
-    Some((defs.test_id.unwrap_or(filter), cmd))
-}
-
-/// The cargo target a test was compiled in: what `cargo test` needs to build one test binary.
-/// A name is passed to cargo as is, so it may be a quoted glob (see [`cargo_target`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CargoTarget {
-    Lib,
-    Bin(String),
-    Test(String),
-    Bench(String),
-    Example(String),
-}
-
-/// The target a test was compiled in, from what cargo tells the crate at compile time:
-/// `CARGO_CRATE_NAME`, `CARGO_BIN_NAME`, whether `CARGO_TARGET_TMPDIR` is set (only for
-/// integration tests and benches), and the test's `file!()`. `None` when the target can't be
-/// named for certain; the replay command then runs every target of the package.
-pub fn cargo_target(
-    crate_name: Option<&str>,
-    bin_name: Option<&str>,
-    has_target_tmpdir: bool,
-    file: &str,
-) -> Option<CargoTarget> {
-    let crate_name = crate_name?;
-    let parts: Vec<&str> = file.split(['/', '\\']).collect();
-    // Cargo sets `CARGO_BIN_NAME` for bins and examples alike, so the path says which. A bin or
-    // example at a custom path could be either.
-    if let Some(bin) = bin_name {
-        let in_src_bin = parts.windows(2).any(|w| w == ["src", "bin"]);
-        if in_src_bin || parts.ends_with(&["src", "main.rs"]) {
-            return Some(CargoTarget::Bin(bin.to_owned()));
-        }
-        return parts
-            .contains(&"examples")
-            .then(|| CargoTarget::Example(bin.to_owned()));
-    }
-    if !has_target_tmpdir {
-        return Some(CargoTarget::Lib);
-    }
-    // `tests/<name>.rs` or `tests/<name>/…`, and the same under `benches/`.
-    let dir = parts
-        .iter()
-        .rposition(|p| *p == "tests" || *p == "benches")?;
-    let entry = parts.get(dir + 1)?;
-    let stem = entry.strip_suffix(".rs").unwrap_or(entry);
-    let name = if stem.replace('-', "_") == crate_name {
-        stem.to_owned()
-    } else if crate_name.contains('_') {
-        // A custom `[[test]]` name: `CARGO_CRATE_NAME` turned each `-` into `_`, so match either.
-        format!("'{}'", crate_name.replace('_', "?"))
-    } else {
-        crate_name.to_owned()
+    let name = defs.test_filter.or_else(|| defs.test_id.clone())?;
+    let replay = CargoReplay {
+        package: defs.package,
+        name: name.clone(),
+        file: defs.test_file,
     };
-    Some(if parts[dir] == "tests" {
-        CargoTarget::Test(name)
-    } else {
-        CargoTarget::Bench(name)
-    })
-}
-
-/// `cargo test [-p <package>] <target> <name> -- --exact`: builds and runs as little as the
-/// package and target allow, and runs only the test named exactly `name`. With no target it
-/// selects `--all-targets`, since `cargo test` alone skips examples and benches.
-pub fn cargo_test_command(
-    package: Option<&str>,
-    target: Option<&CargoTarget>,
-    name: &str,
-) -> String {
-    let mut cmd = String::from("cargo test");
-    if let Some(package) = package {
-        cmd.push_str(&format!(" -p {package}"));
-    }
-    match target {
-        Some(CargoTarget::Lib) => cmd.push_str(" --lib"),
-        Some(CargoTarget::Bin(n)) => cmd.push_str(&format!(" --bin {n}")),
-        Some(CargoTarget::Test(n)) => cmd.push_str(&format!(" --test {n}")),
-        Some(CargoTarget::Bench(n)) => cmd.push_str(&format!(" --bench {n}")),
-        Some(CargoTarget::Example(n)) => cmd.push_str(&format!(" --example {n}")),
-        None => cmd.push_str(" --all-targets"),
-    }
-    cmd.push_str(&format!(" {name} -- --exact"));
-    cmd
+    Some((defs.test_id.unwrap_or(name), replay))
 }
 
 thread_local! {
@@ -301,78 +224,5 @@ pub fn parse_seed_str(s: &str) -> Result<u64, String> {
         trimmed
             .parse::<u64>()
             .map_err(|e| format!("invalid decimal PBT_SEED '{s}': {e}"))
-    }
-}
-
-#[cfg(test)]
-mod cargo_target_tests {
-    use super::*;
-
-    #[test]
-    fn names_the_target_a_test_was_compiled_in() {
-        let lib = cargo_target(Some("my_pkg"), None, false, "crates/my-pkg/src/codec.rs");
-        assert_eq!(lib, Some(CargoTarget::Lib));
-        let bin = cargo_target(Some("my_bin"), Some("my-bin"), false, "src/bin/my-bin.rs");
-        assert_eq!(bin, Some(CargoTarget::Bin("my-bin".to_owned())));
-        let main = cargo_target(Some("my_pkg"), Some("my-pkg"), false, "src/main.rs");
-        assert_eq!(main, Some(CargoTarget::Bin("my-pkg".to_owned())));
-        let test = cargo_target(Some("it_one"), None, true, "crates/my-pkg/tests/it-one.rs");
-        assert_eq!(test, Some(CargoTarget::Test("it-one".to_owned())));
-        let dir = cargo_target(Some("suite"), None, true, "tests/suite/codec.rs");
-        assert_eq!(dir, Some(CargoTarget::Test("suite".to_owned())));
-        let windows = cargo_target(Some("suite"), None, true, "tests\\suite\\main.rs");
-        assert_eq!(windows, Some(CargoTarget::Test("suite".to_owned())));
-        let bench = cargo_target(Some("speed"), None, true, "benches/speed.rs");
-        assert_eq!(bench, Some(CargoTarget::Bench("speed".to_owned())));
-        // Cargo sets `CARGO_BIN_NAME` for an example too.
-        let example = cargo_target(Some("demo"), Some("demo"), false, "examples/demo.rs");
-        assert_eq!(example, Some(CargoTarget::Example("demo".to_owned())));
-    }
-
-    #[test]
-    fn a_custom_test_name_is_matched_whether_it_has_hyphens_or_underscores() {
-        // `[[test]] name = "custom-dupe" path = "tests/custom_path.rs"`: the crate name is
-        // `custom_dupe`, and only cargo's glob names the target without reading the manifest.
-        let custom = cargo_target(Some("custom_dupe"), None, true, "tests/custom_path.rs");
-        assert_eq!(custom, Some(CargoTarget::Test("'custom?dupe'".to_owned())));
-        let plain = cargo_target(Some("custom"), None, true, "tests/it.rs");
-        assert_eq!(plain, Some(CargoTarget::Test("custom".to_owned())));
-    }
-
-    #[test]
-    fn leaves_the_target_out_when_it_cant_be_named_for_certain() {
-        // `[[example]] path = "src/custom_example.rs"` could as well be a `[[bin]]` there.
-        let custom_path = cargo_target(
-            Some("x"),
-            Some("custom-example"),
-            false,
-            "src/custom_example.rs",
-        );
-        assert_eq!(custom_path, None);
-        // Neither `tests/` nor `benches/`, or no cargo at all.
-        assert_eq!(cargo_target(Some("it"), None, true, "src/it.rs"), None);
-        assert_eq!(cargo_target(None, None, true, "tests/it.rs"), None);
-    }
-
-    #[test]
-    fn the_replay_command_runs_one_target_and_one_exact_name() {
-        let target = CargoTarget::Test("it-one".to_owned());
-        assert_eq!(
-            cargo_test_command(Some("my-pkg"), Some(&target), "codec::round_trip"),
-            "cargo test -p my-pkg --test it-one codec::round_trip -- --exact"
-        );
-        let example = CargoTarget::Example("demo".to_owned());
-        assert_eq!(
-            cargo_test_command(Some("my-pkg"), Some(&example), "round_trip"),
-            "cargo test -p my-pkg --example demo round_trip -- --exact"
-        );
-    }
-
-    #[test]
-    fn with_no_target_the_command_still_reaches_examples_and_benches() {
-        assert_eq!(
-            cargo_test_command(Some("my-pkg"), None, "round_trip"),
-            "cargo test -p my-pkg --all-targets round_trip -- --exact"
-        );
     }
 }

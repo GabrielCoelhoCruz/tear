@@ -1,5 +1,5 @@
-# A two-package workspace for tests/replay_command.rs: each failure's printed replay command is run
-# from this root. Its own workspace, not a member of tear's.
+# The workspace tests/replay_command.rs runs each failure's printed replay command from. Its own
+# workspace, not a member of tear's. `ex-core` sits under `examples/`, like an example would.
 [workspace]
-members = ["app-core", "other"]
+members = ["app-core", "other", "examples/ex-core"]
 resolver = "2"
