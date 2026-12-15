@@ -87,11 +87,12 @@ Variant names are read from a string value or from a `kind`, `type` or `op` fiel
 
 `error:{phase}` names where it happened: `open`, `choices`, `act`, `reply`, `check`, `observe`, `settle` or `close`. A host link may also report `describe`, `turn` and `evict`. An error is not an assertion and has no expected or observed values.
 
-When the thrown error has a `cause`, its message is followed by the chain, one `caused by:` line per cause (up to eight), each with the cause's `code` when its message doesn't already contain it. A database driver's error under an ORM's error reads like this. The identity stays `error:{phase}`, so the chain never changes how failures are grouped or shrunk. A test file whose top-level code throws reports its cause chain the same way.
+When the thrown error has a `cause`, its message is followed by the chain, one `caused by:` line per cause (up to eight), each with the cause's `code` when its message doesn't already contain it. A cause the message already ends with, such as a wrapper's `stop failed: TypeError: boom` over that `TypeError`, isn't repeated. A database driver's error under an ORM's error reads like this. The identity stays `error:{phase}`, so the chain never changes how failures are grouped or shrunk. A test file whose top-level code throws reports its cause chain the same way.
 
 ```text
   failed: error:act (error)
     act error at step 2: act (id 5): host error (defect): Failed query: update accounts set balance = $1
+params: 90
 caused by: deadlock detected (code 40P01)
 ```
 

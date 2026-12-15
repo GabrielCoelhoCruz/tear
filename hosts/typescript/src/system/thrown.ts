@@ -16,6 +16,8 @@ const MAX_FRAME = 240;
 const MAX_MESSAGE = 4096;
 /** Causes kept under an error: a driver's error under a pool's under an ORM's, with room to spare. */
 const MAX_CAUSES = 8;
+/** Causes read under an error, kept or not: a `cause` getter can make a new error on every read. */
+const MAX_LINKS = 4 * MAX_CAUSES;
 
 /** What a thrown value that can't be read or turned into a string reports. */
 const UNREADABLE = "[unstringifiable thrown value]";
@@ -103,24 +105,25 @@ function causeText(cause: unknown): string {
 }
 
 /**
- * The `cause` chain under `err`, one `\ncaused by: …` line per cause, at most `MAX_CAUSES`, or
- * `""`. It stops at a cause seen before, and leaves out a cause whose text is already written
- * (a wrapper that quotes its cause's message), keeping that cause's own causes.
+ * The `cause` chain under `err`, one `\ncaused by: …` line per cause, at most `MAX_CAUSES` of
+ * `MAX_LINKS` read, or `""`. It stops at a cause seen before, and leaves out a cause whose whole
+ * text, code included, already ends what is written (`stop failed: TypeError: boom` over that
+ * `TypeError`), keeping that cause's own causes.
  */
 export function thrownCauses(err: unknown): string {
   const seen = new Set<unknown>([err]);
   let written = ownText(err);
   let out = "";
   let link = err;
-  for (let kept = 0; kept < MAX_CAUSES; ) {
+  for (let read = 0, kept = 0; read < MAX_LINKS && kept < MAX_CAUSES; read++) {
     if (!safely(() => link instanceof Error, false)) break;
     const cause = safely(() => (link as Error).cause as unknown, undefined);
     if (cause === undefined || cause === null || seen.has(cause)) break;
     seen.add(cause);
     link = cause;
     const text = causeText(cause);
-    if (written.includes(ownText(cause))) continue;
-    written += "\n" + text;
+    if (written.endsWith(text)) continue;
+    written = text;
     out += "\ncaused by: " + text;
     kept++;
   }
