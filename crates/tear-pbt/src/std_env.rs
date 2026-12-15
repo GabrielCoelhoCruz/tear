@@ -156,19 +156,21 @@ impl RunEnv for StdEnv {
         )
     }
 
-    fn identity(&mut self, caller: &Location<'static>) -> Option<(String, String)> {
-        if let Some(name) = std::thread::current()
+    fn cargo_identity(&mut self, caller: &Location<'static>) -> Option<(String, CargoReplay)> {
+        // libtest names each test's thread after the test.
+        let name = std::thread::current()
             .name()
-            .filter(|n| !n.is_empty() && *n != "main")
-        {
-            let replay = CargoReplay {
-                package: std::env::var("CARGO_PKG_NAME").ok(),
-                name: name.to_owned(),
-                file: None,
-            };
-            let target = self.cargo_target(caller.file());
-            return Some((name.to_owned(), replay.command(target.as_ref())));
-        }
+            .filter(|n| !n.is_empty() && *n != "main")?
+            .to_owned();
+        let replay = CargoReplay {
+            package: std::env::var("CARGO_PKG_NAME").ok(),
+            name: name.clone(),
+            file: Some(caller.file().to_owned()),
+        };
+        Some((name, replay))
+    }
+
+    fn identity(&mut self, caller: &Location<'static>) -> Option<(String, String)> {
         let tid = format!("{}:{}", caller.file(), caller.line());
         let args: Vec<String> = std::env::args().map(|a| shell_quote_arg(&a)).collect();
         let cmd = if args.is_empty() {
