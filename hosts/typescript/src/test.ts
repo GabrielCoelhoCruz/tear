@@ -1657,7 +1657,6 @@ export class LocalTrial {
 function errorMessage(err: unknown): string {
   try {
     if (err instanceof Error && typeof err.message === "string") return withCauses(err.message, err);
-    if (typeof err === "object" && err !== null && "message" in err && err.message != null) return String(err.message);
   } catch {
     // Unreadable: thrownMessage says what it can.
   }

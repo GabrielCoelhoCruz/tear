@@ -24,6 +24,7 @@ import {
   type EnvAction,
   type SystemError,
   type SystemEvent,
+  thrownMessage,
   withCauses,
 } from "@tear/host/system";
 import { testInfo, type Sent, type Test, type World } from "./test.ts";
@@ -47,8 +48,7 @@ export interface FailureWire {
 
 function message(err: unknown): string {
   if (err instanceof Error) return withCauses(err.message, err);
-  if (typeof err === "object" && err !== null && "message" in err) return String((err as { message: unknown }).message);
-  return String(err);
+  return thrownMessage(err);
 }
 
 function stackOf(err: unknown): string | undefined {
