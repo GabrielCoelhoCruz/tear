@@ -419,7 +419,8 @@ where
     R: PropOutput,
 {
     /// Runs the property in a fresh `E` and returns its report (§12.4); panics with the
-    /// canonical §12.2 failure report on failure.
+    /// canonical §12.2 failure report on failure, located at the caller.
+    #[track_caller]
     pub fn check(self) -> PropertyReport
     where
         E: RunEnv + Default,
@@ -436,7 +437,8 @@ where
     }
 
     /// Runs the property in `env` and returns its report (§12.4); panics with the canonical §12.2
-    /// failure report on failure.
+    /// failure report on failure, located at the caller.
+    #[track_caller]
     pub fn check_in(self, env: &mut dyn RunEnv) -> PropertyReport {
         match self.run_in(env) {
             Ok(report) => report,
