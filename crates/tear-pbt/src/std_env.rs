@@ -134,7 +134,10 @@ impl RunEnv for StdEnv {
             .name()
             .filter(|n| !n.is_empty() && *n != "main")
         {
-            return Some((name.to_owned(), format!("cargo test {name}")));
+            // Cargo tells a running test only its package, not its target.
+            let package = std::env::var("CARGO_PKG_NAME").ok();
+            let cmd = tear_pbt_core::runner::cargo_test_command(package.as_deref(), None, name);
+            return Some((name.to_owned(), cmd));
         }
         let tid = format!("{}:{}", caller.file(), caller.line());
         let args: Vec<String> = std::env::args().map(|a| shell_quote_arg(&a)).collect();

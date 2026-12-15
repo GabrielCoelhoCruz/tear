@@ -142,13 +142,13 @@ fn rle_round_trip() {
 
 ```text
   Saved to: /home/you/my-crate/.tear-failures/rle_round_trip.jsonl (will run first on next cargo test)
-  Replay natively:   PBT_REPLAY=tpbt2_… cargo test rle_round_trip
+  Replay natively:   PBT_REPLAY=tpbt2_… cargo test -p my-crate --test rle rle_round_trip -- --exact
 ```
 
 See the [TypeScript page](/tear-docs/pbt/typescript/#finding-a-bug) for this report in full, and [Shrinking and replay](/tear-docs/pbt/shrinking-and-replay/) for what each line means.
 
 <Aside title="Test ids">
-The test id names the failure file and goes into the replay command. It defaults to the test's name: inside `#[tear_pbt::test]`, the function's path without the crate name (`rle_round_trip` here, `tests::rle_round_trip` in a `mod tests`); inside a plain `#[test]`, the name `cargo test` gave the test. So the printed `cargo test …` command runs exactly this test. Set `.id("…")` only to choose another name. Replaying the token keeps the failure's original seed.
+The test id names the failure file and goes into the replay command. It defaults to the test's name: inside `#[tear_pbt::test]`, the function's path without the crate name (`rle_round_trip` here, `tests::rle_round_trip` in a `mod tests`); inside a plain `#[test]`, the name `cargo test` gave the test. The printed `cargo test …` command runs exactly this test, with `-- --exact`, and only builds its package (`-p`). Under `#[tear_pbt::test]` it also names the test's target (`--lib`, `--bin <name>`, `--test <name>` or `--bench <name>`), so it builds and runs one test binary; a plain `#[test]` only learns its package when it runs, so its command runs that package's test binaries. Set `.id("…")` only to choose another name. Replaying the token keeps the failure's original seed.
 </Aside>
 
 `prop_assert!`, `prop_assert_eq!` and `prop_assert_ne!` fail the case without printing a panic message for every shrink attempt. The failure's `Reason` includes the assertion's file and line, and the eq/ne macros print both values. All three take an optional format message, as in `prop_assert_eq!(got, want, "case {i}")`. Plain `assert!`, `assert_eq!` and `assert_ne!` also work: while the shrinker re-runs a failure, tear silences the panic hook, restores it, then runs the minimal case once more so its panic prints once — with its backtrace when `RUST_BACKTRACE=1` — and the report reads the same however you fail. Panics on other threads are never silenced, and the hook is restored when shrinking ends.

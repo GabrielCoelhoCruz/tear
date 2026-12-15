@@ -22,8 +22,8 @@ pub use drive::{
 };
 pub use env::{FailureStore, NoEnv, RunEnv, ShrinkPanicGuard};
 pub use profile::{
-    current_attr_defaults, derive_test_id, lookup_profile, register_profile, with_attr_defaults,
-    AttrDefaults, EnvOverrides, Profile,
+    cargo_target, cargo_test_command, current_attr_defaults, derive_test_id, lookup_profile,
+    register_profile, with_attr_defaults, AttrDefaults, CargoTarget, EnvOverrides, Profile,
 };
 pub use report::{FailureReport, SecondaryFailureSummary};
 pub use run::{Need, Next, PropertyRun, Reply};

@@ -111,6 +111,9 @@ pub fn lookup_profile(name: &str) -> Option<Profile> {
 pub struct AttrDefaults {
     pub test_id: Option<String>,
     pub test_filter: Option<String>,
+    /// The package and target the test was compiled in, for the replay command.
+    pub package: Option<String>,
+    pub cargo_target: Option<CargoTarget>,
     /// The macro's `file!()`, for the replay token's identity (§7.1.1).
     pub test_file: Option<String>,
     pub profile: Option<String>,
@@ -137,13 +140,79 @@ pub fn derive_test_id(module_path: &str, fn_name: &str) -> String {
 /// The test id and replay command `#[tear_pbt::test]` declared for the running test, if any.
 pub(crate) fn attr_identity() -> Option<(String, String)> {
     let defs = current_attr_defaults()?;
-    if let Some(tid) = defs.test_id {
-        let filter = defs.test_filter.unwrap_or_else(|| tid.clone());
-        return Some((tid, format!("cargo test {filter}")));
+    let filter = defs.test_filter.or_else(|| defs.test_id.clone())?;
+    let cmd = cargo_test_command(defs.package.as_deref(), defs.cargo_target.as_ref(), &filter);
+    Some((defs.test_id.unwrap_or(filter), cmd))
+}
+
+/// The cargo target a test was compiled in: what `cargo test` needs to build one test binary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CargoTarget {
+    Lib,
+    Bin(String),
+    Test(String),
+    Bench(String),
+}
+
+/// The target a test was compiled in, from what cargo tells the crate at compile time:
+/// `CARGO_CRATE_NAME`, `CARGO_BIN_NAME`, whether `CARGO_TARGET_TMPDIR` is set (only for
+/// integration tests and benches), and the test's `file!()`. `None` when the target can't be
+/// named for certain; the replay command then runs every target of the package.
+pub fn cargo_target(
+    crate_name: Option<&str>,
+    bin_name: Option<&str>,
+    has_target_tmpdir: bool,
+    file: &str,
+) -> Option<CargoTarget> {
+    let crate_name = crate_name?;
+    let parts: Vec<&str> = file.split(['/', '\\']).collect();
+    // Cargo sets `CARGO_BIN_NAME` for examples too.
+    if parts.contains(&"examples") {
+        return None;
     }
-    let filter = defs.test_filter?;
-    let cmd = format!("cargo test {filter}");
-    Some((filter, cmd))
+    if let Some(bin) = bin_name {
+        return Some(CargoTarget::Bin(bin.to_owned()));
+    }
+    if !has_target_tmpdir {
+        return Some(CargoTarget::Lib);
+    }
+    // `tests/<name>.rs` or `tests/<name>/…`: the target's name keeps its hyphens, which
+    // `CARGO_CRATE_NAME` turns into underscores, so it's read from the path and checked.
+    let dir = parts
+        .iter()
+        .rposition(|p| *p == "tests" || *p == "benches")?;
+    let entry = parts.get(dir + 1)?;
+    let name = entry.strip_suffix(".rs").unwrap_or(entry);
+    if crate_name != name.replace('-', "_") {
+        return None;
+    }
+    Some(if parts[dir] == "tests" {
+        CargoTarget::Test(name.to_owned())
+    } else {
+        CargoTarget::Bench(name.to_owned())
+    })
+}
+
+/// `cargo test [-p <package>] [<target>] <name> -- --exact`: builds and runs as little as the
+/// package and target allow, and runs only the test named exactly `name`.
+pub fn cargo_test_command(
+    package: Option<&str>,
+    target: Option<&CargoTarget>,
+    name: &str,
+) -> String {
+    let mut cmd = String::from("cargo test");
+    if let Some(package) = package {
+        cmd.push_str(&format!(" -p {package}"));
+    }
+    match target {
+        Some(CargoTarget::Lib) => cmd.push_str(" --lib"),
+        Some(CargoTarget::Bin(n)) => cmd.push_str(&format!(" --bin {n}")),
+        Some(CargoTarget::Test(n)) => cmd.push_str(&format!(" --test {n}")),
+        Some(CargoTarget::Bench(n)) => cmd.push_str(&format!(" --bench {n}")),
+        None => {}
+    }
+    cmd.push_str(&format!(" {name} -- --exact"));
+    cmd
 }
 
 thread_local! {
@@ -220,5 +289,53 @@ pub fn parse_seed_str(s: &str) -> Result<u64, String> {
         trimmed
             .parse::<u64>()
             .map_err(|e| format!("invalid decimal PBT_SEED '{s}': {e}"))
+    }
+}
+
+#[cfg(test)]
+mod cargo_target_tests {
+    use super::*;
+
+    #[test]
+    fn names_the_target_a_test_was_compiled_in() {
+        let lib = cargo_target(Some("my_pkg"), None, false, "crates/my-pkg/src/codec.rs");
+        assert_eq!(lib, Some(CargoTarget::Lib));
+        let bin = cargo_target(Some("my_bin"), Some("my-bin"), false, "src/bin/my-bin.rs");
+        assert_eq!(bin, Some(CargoTarget::Bin("my-bin".to_owned())));
+        let test = cargo_target(Some("it_one"), None, true, "crates/my-pkg/tests/it-one.rs");
+        assert_eq!(test, Some(CargoTarget::Test("it-one".to_owned())));
+        let dir = cargo_target(Some("suite"), None, true, "tests/suite/codec.rs");
+        assert_eq!(dir, Some(CargoTarget::Test("suite".to_owned())));
+        let windows = cargo_target(Some("suite"), None, true, "tests\\suite\\main.rs");
+        assert_eq!(windows, Some(CargoTarget::Test("suite".to_owned())));
+        let bench = cargo_target(Some("speed"), None, true, "benches/speed.rs");
+        assert_eq!(bench, Some(CargoTarget::Bench("speed".to_owned())));
+    }
+
+    #[test]
+    fn leaves_the_target_out_when_it_cant_be_named_for_certain() {
+        // A `[[test]]` whose name doesn't match its path, an example, or no cargo at all.
+        assert_eq!(
+            cargo_target(Some("custom"), None, true, "tests/it.rs"),
+            None
+        );
+        assert_eq!(
+            cargo_target(Some("demo"), None, false, "examples/demo.rs"),
+            None
+        );
+        assert_eq!(cargo_target(None, None, true, "tests/it.rs"), None);
+    }
+
+    #[test]
+    fn the_replay_command_runs_one_target_and_one_exact_name() {
+        let target = CargoTarget::Test("it-one".to_owned());
+        assert_eq!(
+            cargo_test_command(Some("my-pkg"), Some(&target), "codec::round_trip"),
+            "cargo test -p my-pkg --test it-one codec::round_trip -- --exact"
+        );
+        assert_eq!(
+            cargo_test_command(None, None, "round_trip"),
+            "cargo test round_trip -- --exact"
+        );
     }
 }
