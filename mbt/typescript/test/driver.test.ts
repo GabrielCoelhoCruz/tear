@@ -523,6 +523,23 @@ describe("the driver protocol", () => {
     });
   });
 
+  test("a defect's message with its causes stays within the cap", async () => {
+    const long = declare({
+      id: "long",
+      hosts: { a: host },
+      choices: () => {
+        throw new Error("x".repeat(5000), { cause: new Error("the cause") });
+      },
+    });
+    const replies = await run(long, [
+      { op: "open", seed: 1n, bug: null },
+      { op: "choices", world: world(0) },
+    ]);
+    const message = (replies[1] as { error: { message: string } }).error.message;
+    expect(message).toHaveLength(4096);
+    expect(message.endsWith("…")).toBe(true);
+  });
+
   test("close ends the trial", async () => {
     const replies = await run(chat, [
       { op: "open", seed: 1n, bug: null },

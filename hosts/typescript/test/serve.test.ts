@@ -295,6 +295,28 @@ describe("serveTestsOn: a test host over its local hosts", () => {
     });
   });
 
+  test("a reply failure with a cause stays within the message cap", async () => {
+    const app = counter();
+    const t: Test<number, undefined, { app: typeof app }> = {
+      kind: "tear-test",
+      id: "long",
+      hosts: { app },
+      choices: () => [],
+      act(w, action) {
+        w.hosts.app.send(action);
+      },
+      reply() {
+        throw new Error("x".repeat(5000), { cause: new Error("the cause") });
+      },
+    };
+    const got = await run([t], [open(1), act(2, 1), reply(3)]);
+    const prefix = "reply to app/app (sent in step 1): ";
+    const message = (got[2] as { error: { message: string } }).error.message;
+    expect(message.startsWith(prefix)).toBe(true);
+    expect(message.length - prefix.length).toBe(4096);
+    expect(message.endsWith("…")).toBe(true);
+  });
+
   test("a concurrent step starts every send in one tick, and replies arrive in completion order", async () => {
     const order: string[] = [];
     const slow = host<{ log: string[] }, string, string>({

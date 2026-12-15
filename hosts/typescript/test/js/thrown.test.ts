@@ -3,7 +3,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { js } from "../../src/js/index.ts";
 import { builtins } from "../../src/builtins/index.ts";
 import { thrownMessage, thrownStack } from "../../src/system/index.ts";
-import { withoutCacheBuster } from "../../src/system/thrown.ts";
+import { withCauses, withoutCacheBuster } from "../../src/system/thrown.ts";
+import { runInNewContext } from "node:vm";
 import { MS, T, drive, failed, ok } from "./helpers.ts";
 
 let open: ReturnType<typeof drive>[] = [];
@@ -204,6 +205,37 @@ describe("an error's cause chain follows its message", () => {
     }
     expect(thrownMessage(new Fresh("first")).split("\n")).toHaveLength(9);
     expect(made).toBe(8);
+  });
+
+  test("a plain-object cause shows its message, name and code, and its own cause is followed", () => {
+    // Some drivers reject with plain objects: `{ message, code }`, sometimes with a `name` and a nested `cause`.
+    expect(thrownMessage(new Error("outer", { cause: { message: "deadlock detected", code: "40P01" } }))).toBe(
+      "outer\ncaused by: deadlock detected (code 40P01)",
+    );
+    const nested = { name: "PostgresError", message: "could not serialize access", cause: { message: "pipe closed", code: "EPIPE" } };
+    expect(thrownMessage(new Error("outer", { cause: nested }))).toBe(
+      "outer\ncaused by: PostgresError: could not serialize access\ncaused by: pipe closed (code EPIPE)",
+    );
+    expect(thrownMessage({ message: "thrown as a plain object", code: "E1" })).toBe("thrown as a plain object");
+    const unreadable = { get message(): string { throw new Error("no message"); } };
+    expect(thrownMessage(new Error("outer", { cause: unreadable }))).toBe("outer\ncaused by: [object Object]");
+    const looping: Record<string, unknown> = { message: "a" };
+    looping["cause"] = looping;
+    expect(thrownMessage(new Error("outer", { cause: looping }))).toBe("outer\ncaused by: a");
+  });
+
+  test("a cause from another realm keeps its type and its own cause", () => {
+    const foreign = runInNewContext('new TypeError("inner", { cause: new Error("root") })') as unknown;
+    expect(foreign instanceof Error).toBe(false);
+    expect(thrownMessage(new Error("outer", { cause: foreign }))).toBe("outer\ncaused by: TypeError: inner\ncaused by: root");
+  });
+
+  test("a message with its causes stays within the cap", () => {
+    const long = new Error("x".repeat(5000), { cause: new Error("the cause") });
+    const capped = withCauses(long.message, long);
+    expect(capped).toHaveLength(4096);
+    expect(capped.endsWith("…")).toBe(true);
+    expect(withCauses("short", new Error("short", { cause: new Error("why") }))).toBe("short\ncaused by: why");
   });
 
   test("a cycle stops at the first repeat, and a long chain at eight causes", () => {
