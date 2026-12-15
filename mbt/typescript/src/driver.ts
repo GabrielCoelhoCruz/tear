@@ -24,7 +24,7 @@ import {
   type EnvAction,
   type SystemError,
   type SystemEvent,
-  thrownCauses,
+  withCauses,
 } from "@tear/host/system";
 import { testInfo, type Sent, type Test, type World } from "./test.ts";
 import { normalizeReplyPart, type ServicePart } from "./reply.ts";
@@ -46,7 +46,7 @@ export interface FailureWire {
 }
 
 function message(err: unknown): string {
-  if (err instanceof Error) return err.message + thrownCauses(err);
+  if (err instanceof Error) return withCauses(err.message, err);
   if (typeof err === "object" && err !== null && "message" in err) return String((err as { message: unknown }).message);
   return String(err);
 }

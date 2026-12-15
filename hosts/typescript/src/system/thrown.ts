@@ -84,13 +84,19 @@ function stringOf(v: unknown): string {
   return typeof j === "string" ? j : UNREADABLE;
 }
 
-/** One error's own text: `TypeError: boom` (a plain `Error`'s message alone, an `Error` with no message its name), or the value as a string. */
+/**
+ * One error's own text: `TypeError: boom` (a plain `Error`'s message alone, an `Error` with no
+ * message its name), or the value as a string. An object that isn't an `Error` here (a driver's
+ * plain `{ message, code }`, an `Error` from another realm) reads the same when its `message` is
+ * a string.
+ */
 function ownText(err: unknown): string {
-  if (!safely(() => err instanceof Error, false)) return stringOf(err);
-  const e = err as Error;
-  const rawName = safely(() => e.name as unknown, undefined);
+  const isError = safely(() => err instanceof Error, false);
+  if (!isError && (typeof err !== "object" || err === null)) return stringOf(err);
+  const rawMessage = safely(() => (err as { message?: unknown }).message, undefined);
+  if (!isError && typeof rawMessage !== "string") return stringOf(err);
+  const rawName = safely(() => (err as { name?: unknown }).name, undefined);
   const name = typeof rawName === "string" ? rawName : "";
-  const rawMessage = safely(() => e.message as unknown, undefined);
   const message = rawMessage === undefined || rawMessage === null ? "" : stringOf(rawMessage);
   if (message === "") return name === "" ? "Error" : name;
   return name === "" || name === "Error" ? message : `${name}: ${message}`;
@@ -105,7 +111,8 @@ function causeText(cause: unknown): string {
 }
 
 /**
- * The `cause` chain under `err`, one `\ncaused by: …` line per cause, at most `MAX_CAUSES` of
+ * The `cause` chain under `err` and under each object it leads to, one `\ncaused by: …` line
+ * per cause, at most `MAX_CAUSES` of
  * `MAX_LINKS` read, or `""`. It stops at a cause seen before, and leaves out a cause whose whole
  * text, code included, already ends what is written (`stop failed: TypeError: boom` over that
  * `TypeError`), keeping that cause's own causes.
@@ -116,8 +123,8 @@ export function thrownCauses(err: unknown): string {
   let out = "";
   let link = err;
   for (let read = 0, kept = 0; read < MAX_LINKS && kept < MAX_CAUSES; read++) {
-    if (!safely(() => link instanceof Error, false)) break;
-    const cause = safely(() => (link as Error).cause as unknown, undefined);
+    if (typeof link !== "object" || link === null) break;
+    const cause = safely(() => (link as { cause?: unknown }).cause, undefined);
     if (cause === undefined || cause === null || seen.has(cause)) break;
     seen.add(cause);
     link = cause;
@@ -130,9 +137,14 @@ export function thrownCauses(err: unknown): string {
   return cap(out, MAX_MESSAGE);
 }
 
+/** `message` followed by the `cause` chain of `err`, at most `MAX_MESSAGE` characters. */
+export function withCauses(message: string, err: unknown): string {
+  return cap(message + thrownCauses(err), MAX_MESSAGE);
+}
+
 /** The message of what was thrown and its `cause` chain, at most `MAX_MESSAGE` characters. */
 export function thrownMessage(err: unknown): string {
-  return cap(ownText(err) + thrownCauses(err), MAX_MESSAGE);
+  return withCauses(ownText(err), err);
 }
 
 function own(frame: string): boolean {
