@@ -192,6 +192,7 @@ This is the real output of the example above against a queue whose `claimNext` a
 - **`choices` and `check` are read-only**, and `choices` is synchronous: read `w.snapshots` and `w.apps`, never await the app there.
 - **State is optional and JSON-only.** Use it only for what the real app can't tell you; change it only in `act` and `reply`.
 - **Determinism**: no wall clock, `Math.random` or real network in test code.
+- **The working directory is the test file's folder**, not where you ran `tear test`: a `*.tear.ts` test, and a `*.system.ts` driver and its hosts, run there. Build paths with `fileURLToPath(new URL("../migrations", import.meta.url))`, not `"./migrations"`.
 - **Pending sends** at trial end fail as `pending-act:<host>:<tag>` unless `allowPending: true`.
 - **Known, filed bugs**: `knownBug("name", { issue: "TICKET-1" })` ends the trial quietly (`--masks run` reports it), so runs keep exploring past it.
 
