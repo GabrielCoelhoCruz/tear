@@ -180,6 +180,32 @@ describe("an error's cause chain follows its message", () => {
     expect(thrownMessage(wrapped)).toBe("stop failed: TypeError: bad stop\ncaused by: socket closed");
   });
 
+  test("a cause quoted only in part, rewrapped whole, or with an empty message keeps its line and its code", () => {
+    const pg = coded("deadlock detected", "40P01");
+    expect(thrownMessage(new Error(pg.message, { cause: pg }))).toBe("deadlock detected\ncaused by: deadlock detected (code 40P01)");
+    expect(thrownMessage(new Error("Query read timeout after 30s", { cause: coded("timeout", "ETIMEDOUT") }))).toBe(
+      "Query read timeout after 30s\ncaused by: timeout (code ETIMEDOUT)",
+    );
+    expect(thrownMessage(new TypeError("x", { cause: coded("", "EPIPE") }))).toBe("TypeError: x\ncaused by: Error (code EPIPE)");
+  });
+
+  test("a cause getter that makes a new error on every read still ends", () => {
+    class Lazy extends Error {
+      override get cause(): unknown {
+        return new Lazy("same");
+      }
+    }
+    expect(thrownMessage(new Lazy("same"))).toBe("same");
+    let made = 0;
+    class Fresh extends Error {
+      override get cause(): unknown {
+        return new Fresh(`cause ${++made}`);
+      }
+    }
+    expect(thrownMessage(new Fresh("first")).split("\n")).toHaveLength(9);
+    expect(made).toBe(8);
+  });
+
   test("a cycle stops at the first repeat, and a long chain at eight causes", () => {
     const a = new Error("a");
     const b = new Error("b", { cause: a });
