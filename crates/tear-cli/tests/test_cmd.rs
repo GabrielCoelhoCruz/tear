@@ -1223,7 +1223,7 @@ fn a_rust_crate_is_rebuilt_after_a_path_dependency_edit_and_reused_when_unchange
 fn a_rerun_if_changed_dot_host_is_not_rebuilt_when_unchanged() {
     let project = rust_host_with_a_path_dependency();
     let target = project.path().join("host/target");
-    assert_a_rerun_if_changed_dot_host_is_not_rebuilt(&project, &target);
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &target, ".");
 }
 
 #[cfg(unix)]
@@ -1234,7 +1234,7 @@ fn a_rerun_if_changed_dot_host_with_a_symlinked_target_dir_is_not_rebuilt_when_u
     // reads the crate from its real path, so the target dir must be compared the same way.
     let link = project.path().join("link");
     std::os::unix::fs::symlink(project.path(), &link).unwrap();
-    assert_a_rerun_if_changed_dot_host_is_not_rebuilt(&project, &link.join("host/target"));
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &link.join("host/target"), ".");
 }
 
 #[cfg(unix)]
@@ -1248,13 +1248,30 @@ fn a_rerun_if_changed_dot_host_whose_target_dir_is_a_symlink_is_not_rebuilt_when
     std::fs::create_dir(&cache).unwrap();
     let target = host.join("target");
     std::os::unix::fs::symlink(&cache, &target).unwrap();
-    assert_a_rerun_if_changed_dot_host_is_not_rebuilt(&project, &target);
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &target, ".");
 }
 
-fn assert_a_rerun_if_changed_dot_host_is_not_rebuilt(project: &tempfile::TempDir, target: &Path) {
+#[cfg(unix)]
+#[test]
+fn a_rerun_if_changed_target_host_with_a_symlinked_parent_is_not_rebuilt_when_unchanged() {
+    let project = rust_host_with_a_path_dependency();
+    // The build script names the target dir itself, which cargo lists by the crate's real
+    // path, while `CARGO_TARGET_DIR` reaches it through a symlinked parent.
+    let link = project.path().join("link");
+    std::os::unix::fs::symlink(project.path(), &link).unwrap();
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &link.join("host/target"), "target");
+}
+
+/// Runs the host whose build script prints `cargo:rerun-if-changed=<listed>` three times
+/// against `target`: unchanged it is reused, and after an edit the new code is tested.
+fn assert_a_rerun_if_changed_host_is_not_rebuilt(
+    project: &tempfile::TempDir,
+    target: &Path,
+    listed: &str,
+) {
     std::fs::write(
         project.path().join("host/build.rs"),
-        "fn main() {\n    println!(\"cargo:rerun-if-changed=.\");\n}\n",
+        format!("fn main() {{\n    println!(\"cargo:rerun-if-changed={listed}\");\n}}\n"),
     )
     .unwrap();
     let manifest = project.path().join("host/Cargo.toml");
@@ -1276,7 +1293,7 @@ fn assert_a_rerun_if_changed_dot_host_is_not_rebuilt(project: &tempfile::TempDir
     assert_eq!(first["status"], "pass", "{first}");
     let built = std::fs::metadata(&bin).unwrap().modified().unwrap();
 
-    // The build script names the crate root, which contains `target/`: the files cargo writes
+    // The build script names the target dir or a directory holding it: the files cargo writes
     // there after linking must not make the binary stale.
     let again = run();
     json(&again, 0);

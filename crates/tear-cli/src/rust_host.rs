@@ -265,6 +265,11 @@ fn bins_are_fresh_in(manifest: &Path, target_dir: &Path, bins: &[PathBuf]) -> bo
     let mut target = vec![target_dir.to_path_buf()];
     target.extend(fs::canonicalize(target_dir).ok());
     let is_target = |p: &Path| target.iter().any(|t| p == t);
+    // A listed path that is the target dir, named another way (`rerun-if-changed=target` under a
+    // symlinked parent, or a link to it), is not an input either.
+    let names_target =
+        |p: &Path| is_target(p) || fs::canonicalize(p).is_ok_and(|real| is_target(&real));
+    let input = |p: &Path| !listed(p) && !names_target(p);
     // Cargo's list leaves out the manifest, and a build script's inputs when it names none:
     // cargo then reruns it for any change in the package, so the crate's `src/` is watched.
     // The lockfile is not: a touch that keeps its content builds nothing, so the binary would
@@ -279,11 +284,11 @@ fn bins_are_fresh_in(manifest: &Path, target_dir: &Path, bins: &[PathBuf]) -> bo
             return false;
         };
         let read = dep_info_paths(&dep_info);
-        read.iter().any(|p| p.starts_with(dir) && !listed(p))
+        read.iter().any(|p| p.starts_with(dir) && input(p))
             && read
                 .iter()
                 .chain(&own)
-                .filter(|p| !listed(p))
+                .filter(|p| input(p))
                 .all(|p| newest_mtime(p, &is_target).is_some_and(|t| t <= built))
     })
 }
@@ -710,6 +715,50 @@ mod tests {
             assert!(
                 !bins_are_fresh_in(&manifest, &target_dir, std::slice::from_ref(&bin)),
                 "{name}: an edit inside a cycle still rebuilds"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_path_that_resolves_to_the_target_dir_is_not_an_input() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        symlink(&root, root.join("link")).unwrap();
+        // `rerun-if-changed=target`, listed by the crate's real path while `CARGO_TARGET_DIR`
+        // goes through a symlinked parent ("target"); and a listed link, `out -> target`, that
+        // resolves to the target dir ("link").
+        for (name, listed) in [("target", "target"), ("link", "out")] {
+            let host = root.join(name).join("host");
+            let src = write_at(&host.join("src/main.rs"), "", at(100));
+            let manifest = write_at(&host.join("Cargo.toml"), "", at(100));
+            let target_dir = root.join("link").join(name).join("host/target");
+            let bin = write_at(&target_dir.join("debug/host"), "", at(300));
+            if listed == "out" {
+                symlink(host.join("target"), host.join("out")).unwrap();
+            }
+            write_at(
+                &bin.with_extension("d"),
+                &format!(
+                    "{}: {} {}\n",
+                    bin.display(),
+                    host.join(listed).display(),
+                    src.display()
+                ),
+                at(300),
+            );
+            // Cargo writes these into the target dir after linking.
+            write_at(&host.join("target/CACHEDIR.TAG"), "", at(400));
+            assert!(
+                bins_are_fresh_in(&manifest, &target_dir, std::slice::from_ref(&bin)),
+                "{name}: a listed path that is the target dir is not an input"
+            );
+
+            write_at(&src, "fn main() {}", at(500));
+            assert!(
+                !bins_are_fresh_in(&manifest, &target_dir, std::slice::from_ref(&bin)),
+                "{name}: a source edit still rebuilds"
             );
         }
     }
