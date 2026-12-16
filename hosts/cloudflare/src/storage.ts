@@ -1,8 +1,8 @@
 /**
  * A Durable Object's storage: one `bun:sqlite` file per object, under the trial's `dataDir` at
- * `do/<Class>/<hash>+<name>.sqlite` ({@link storagePath}). The platform owns it, not the object:
- * eviction drops the object's memory and keeps this file, its key-value pairs, its own SQL tables
- * and its alarm.
+ * `do/<hash>+<Class>/<hash>+<name>.sqlite` ({@link storagePath}). The platform owns it, not the
+ * object: eviction drops the object's memory and keeps this file, its key-value pairs, its own SQL
+ * tables and its alarm.
  *
  * {@link DoStore} is the synchronous store the platform keeps open; the object sees it through the
  * asynchronous storage API in `state.ts`, which suspends at the input gate. {@link StorageFile}
@@ -107,19 +107,29 @@ export function runSql<Row = Record<string, unknown>>(db: Database, env: SqlEnv,
 }
 
 /**
- * Where a Durable Object's file lives in `dataDir`. Names are case-sensitive and unbounded, and file
- * systems may be neither (APFS and NTFS fold case; a file name is at most 255 bytes), so the file is
- * named by a hash of the name (128 bits of SHA-256), then a readable copy of its safe characters:
- * the same name always gets the same file, on any file system, and two names don't share one.
+ * A path segment for a name that's case-sensitive and unbounded, on file systems that may be neither
+ * (APFS and NTFS fold case; a file name is at most 255 bytes): a hash of `key` (128 bits of SHA-256),
+ * then a readable copy of the name's first 64 safe characters, at most 97 bytes. The same key always
+ * gets the same segment, on any file system, and two keys don't share one. The hash goes first: a
+ * name like `CON.txt` would otherwise start a file name Windows reserves. `+` never appears in the
+ * names older versions wrote (`encodeURIComponent(name)`), so an old file can't be taken for a new one.
  */
+function pathSegment(key: string, name: string): string {
+  const hash = createHash("sha256").update(key).digest("hex").slice(0, 32);
+  return `${hash}+${name.slice(0, 64).replace(/[^A-Za-z0-9._-]/g, "_")}`;
+}
+
+/** The directory of a Durable Object class's files in `dataDir`. */
+export function storageDir(dataDir: string, className: string): string {
+  // encodeURIComponent is one-to-one, and throws on a lone surrogate, as the old path did.
+  return join(dataDir, "do", pathSegment(encodeURIComponent(className), className));
+}
+
+/** Where a Durable Object's file lives in `dataDir`. Its hash covers the class too, so it names one object of one class. */
 export function storagePath(dataDir: string, className: string, name: string): string {
-  // encodeURIComponent is one-to-one, and throws on a lone surrogate, as the old file name did.
-  const hash = createHash("sha256").update(encodeURIComponent(name)).digest("hex").slice(0, 32);
-  const readable = name.slice(0, 64).replace(/[^A-Za-z0-9._-]/g, "_");
-  // The hash goes first: a name like `CON.txt` would otherwise start a file name Windows reserves.
-  // `+` never appears in the names older versions wrote (`encodeURIComponent(name)`), so an old
-  // file can't be taken for a new one.
-  return join(dataDir, "do", className, `${hash}+${readable}.sqlite`);
+  // encodeURIComponent escapes `/`, so the key is one-to-one in the class and the name.
+  const key = `${encodeURIComponent(className)}/${encodeURIComponent(name)}`;
+  return join(storageDir(dataDir, className), `${pathSegment(key, name)}.sqlite`);
 }
 
 /** The pending alarm row: its time, whether it fired and its handler hasn't finished, and its retries. */

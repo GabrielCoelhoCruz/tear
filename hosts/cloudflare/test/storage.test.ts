@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DoStore, StorageFile, detLibPath, storagePath } from "../src/index.ts";
 
 describe("storage files", () => {
@@ -63,5 +63,21 @@ describe("storage files", () => {
     const room = file("Room");
     const legacy = room.slice(0, -".sqlite".length);
     expect(`${encodeURIComponent(legacy)}.sqlite`).not.toBe(room);
+  });
+
+  test("storagePath: a class gets a directory of its own, that any file system can hold, and its objects' files", () => {
+    const dir = (className: string) => basename(dirname(storagePath("/data", className, "x")));
+    const long = "C".repeat(300);
+    // Distinct even after folding case, as APFS and NTFS do; bounded however long the class name.
+    expect(dir("Room").toLowerCase()).not.toBe(dir("room").toLowerCase());
+    for (const d of [dir("Room"), dir(long)]) {
+      expect(d).toMatch(/^[0-9a-f]{32}\+[A-Za-z0-9._-]{0,64}$/);
+      expect(Buffer.byteLength(d)).toBeLessThanOrEqual(255);
+    }
+    // The class is in the file's hash too: one object name in two classes is two files, even side by side.
+    expect(basename(storagePath("/data", "Room", "x"))).not.toBe(basename(storagePath("/data", "Other", "x")));
+    // A 300-character class name opens like any other.
+    const store = new DoStore(storagePath(mkdtempSync(join(tmpdir(), "tear-cf-")), long, "x"));
+    store.close();
   });
 });

@@ -41,7 +41,7 @@ describe("routing", () => {
     expect(rig.response(c3)!.text).toBe('{"n":1}');
     expect(rig.nodes).toEqual(["do:Counter/a", "do:Counter/b"]);
     expect(rig.platform.storageFile("do:Counter/a").get("n")).toBe(2);
-    expect(rig.platform.storageFile("do:Counter/a").path.replace(/\\/g, "/")).toMatch(/\/do\/Counter\/[0-9a-f]{32}\+a\.sqlite$/);
+    expect(rig.platform.storageFile("do:Counter/a").path.replace(/\\/g, "/")).toMatch(/\/do\/[0-9a-f]{32}\+Counter\/[0-9a-f]{32}\+a\.sqlite$/);
   });
 
   test("names that differ only in case are two objects with storage of their own", async () => {

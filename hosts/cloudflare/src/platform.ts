@@ -92,7 +92,7 @@ import {
   gateOpen,
   makeState,
 } from "./state.ts";
-import { DoStore, StorageFile, storagePath } from "./storage.ts";
+import { DoStore, StorageFile, storageDir, storagePath } from "./storage.ts";
 import { TearWebSocket, WebSocketRequestResponsePair, frameData, installPlatformGlobals, uninstallPlatformGlobals, webSocketOf } from "./websocket.ts";
 import { Wire, bytesOf } from "./wire.ts";
 import { type WranglerConfig, loadWrangler } from "./wrangler.ts";
@@ -592,7 +592,7 @@ export class CloudflarePlatform implements PlatformAdapter {
     const root = join(t.req.dataDir, "do");
     if (!existsSync(root)) return;
     for (const b of this.wrangler.durableObjects) {
-      const dir = join(root, b.className);
+      const dir = storageDir(t.req.dataDir, b.className);
       if (!existsSync(dir)) continue;
       // A file is named by a hash (storagePath); its object's name is inside it (createDo). Objects
       // come back in the order of the file names older versions wrote, so a restart reports its
