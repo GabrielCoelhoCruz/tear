@@ -444,6 +444,20 @@ function rejectBigint(_key: string, value: unknown): unknown {
   return value;
 }
 
+/**
+ * `JSON.stringify(value, rejectBigint)`, the same text or the same error. A replacer function
+ * takes the engine off its fast stringify path, so the plain call runs first; any value it
+ * accepts holds no bigint, so the replacer would have returned every value as is. Only when it
+ * throws does the replacer run, to throw what it always did. Exported for its equivalence test.
+ */
+export function appJson(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return JSON.stringify(value, rejectBigint);
+  }
+}
+
 type Unicode = string & { isWellFormed(): boolean; toWellFormed(): string };
 
 /** A `\uD800`–`\uDFFF` escape: how `JSON.stringify` writes a lone surrogate (a pair is written as is). */
@@ -836,7 +850,7 @@ function requestToJson(id: number, r: SystemRequest): Record<string, unknown> {
 
 /** Encodes a request as one line. */
 export function encodeSystemRequest(id: number, request: SystemRequest): string {
-  return unicodeOnly(JSON.stringify(requestToJson(id, request), rejectBigint)) + "\n";
+  return unicodeOnly(appJson(requestToJson(id, request))) + "\n";
 }
 
 function timer(n: bigint | null, field: string): string | null {
@@ -888,7 +902,7 @@ export function encodeSystemReply(reply: SystemReply): string {
   if (reply.commands !== undefined && reply.commands.length > 0) out["commands"] = commandsToJson(reply.commands, "commands");
   if (reply.nowNs !== undefined) out["nowNs"] = u64(reply.nowNs, "nowNs");
   if (reply.state !== undefined) out["state"] = reply.state;
-  return unicodeOnly(JSON.stringify(out, rejectBigint)) + "\n";
+  return unicodeOnly(appJson(out)) + "\n";
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1664,7 +1678,7 @@ function driverRequestToJson(id: number, r: DriverRequest): Record<string, unkno
 
 /** Encodes a driver request as one line. */
 export function encodeDriverRequest(id: number, request: DriverRequest): string {
-  return unicodeOnly(JSON.stringify(driverRequestToJson(id, request), rejectBigint)) + "\n";
+  return unicodeOnly(appJson(driverRequestToJson(id, request))) + "\n";
 }
 
 /** Encodes a driver reply as one line. */
@@ -1676,7 +1690,7 @@ export function encodeDriverReply(reply: DriverReply): string {
     out["error"] = errorToJson(reply.error);
   }
   if (reply.state !== undefined) out["state"] = reply.state;
-  return unicodeOnly(JSON.stringify(out, rejectBigint)) + "\n";
+  return unicodeOnly(appJson(out)) + "\n";
 }
 
 function readDelivery(r: Reader, value: unknown, field: string): Delivery {
