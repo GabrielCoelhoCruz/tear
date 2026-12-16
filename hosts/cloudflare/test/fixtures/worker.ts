@@ -95,7 +95,7 @@ export default {
     if (binding === "unique") return Response.json({ a: env.COUNTER.newUniqueId().toString(), b: env.COUNTER.newUniqueId().toString() });
     const ns = binding === "counter" ? env.COUNTER : binding === "probe" ? env.PROBE : binding === "efx" ? env.EFX : binding === "echo" ? env.LIVE : null;
     if (ns === null || name === undefined) return new Response("no such binding", { status: 404 });
-    // `?json-name=` carries a name a URL path can't, such as a lone surrogate.
+    // `?json-name=` carries a name as is, where a URL path segment would arrive percent-encoded.
     const jsonName = url.searchParams.get("json-name");
     const stub = ns.get(ns.idFromName(jsonName === null ? name : (JSON.parse(jsonName) as string)));
     const body = req.method === "GET" ? undefined : await req.text();
@@ -151,7 +151,6 @@ export class Counter {
       }
       return Response.json({ n: (await this.state.storage.get("n")) ?? null, sql });
     }
-    if (path === "/id-name") return Response.json({ name: this.state.id.name ?? null });
     const n = ((await this.state.storage.get<number>("n")) ?? 0) + 1;
     await this.state.storage.put("n", n);
     return Response.json({ n });

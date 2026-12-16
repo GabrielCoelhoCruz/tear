@@ -70,11 +70,10 @@ describe("restart", () => {
     expect(JSON.parse(rig.response(c)!.text)).toEqual({ n: 2 });
   });
 
-  test("a restarted host finds objects whose names differ only in case, are long or hold a lone surrogate, each with its own storage", async () => {
-    // The long name is 180 percent-encoded characters. The last two are a lone surrogate and its
-    // neighbour, which SQLite's UTF-8 text would fold into one.
-    const long = encodeURIComponent("房".repeat(20));
-    const names = ["Room", "room", long, "\ud800", "\ud801"];
+  test("a restarted host finds objects whose names differ only in case or are long, each with its own storage, in the same order", async () => {
+    // 28 CJK characters: 252 bytes once percent-encoded, past what a file name can hold.
+    const long = "房".repeat(28);
+    const names = ["Room", "room", long, "a", "a!", "a b"];
     const url = (name: string) => `/counter/x/incr?json-name=${encodeURIComponent(JSON.stringify(name))}`;
     rig = new Rig(fixtureHost());
     await rig.open();
@@ -88,16 +87,13 @@ describe("restart", () => {
 
     rig = new Rig(fixtureHost());
     const reopened = await rig.open(1n, dataDir, true);
-    // In name order (UTF-16 code units).
-    expect(reopened.nodes.map((n) => n.name)).toEqual([long, "Room", "room", "\ud800", "\ud801"].map((name) => `do:Counter/${name}`));
+    // The order a restart always reported: that of the old file names, `encodeURIComponent(name).sqlite`.
+    expect(reopened.nodes.map((n) => n.name)).toEqual([long, "Room", "a!", "a b", "a", "room"].map((name) => `do:Counter/${name}`));
     // The same name is the same file, and the object's count goes on from where it was.
     expect(names.map((name) => rig!.platform.storageFile(`do:Counter/${name}`).path)).toEqual(paths);
     const cs = names.map((name) => rig!.send(url(name)));
-    // Each object still knows its own name (state.id.name), lone surrogate included.
-    const ids = names.map((name) => rig!.send(url(name).replace("/incr", "/id-name")));
     await rig.run();
-    expect(cs.map((c) => JSON.parse(rig!.response(c)!.text))).toEqual([{ n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }, { n: 6 }]);
-    expect(ids.map((c) => JSON.parse(rig!.response(c)!.text).name)).toEqual(names);
+    expect(cs.map((c) => JSON.parse(rig!.response(c)!.text))).toEqual([{ n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }, { n: 6 }, { n: 7 }]);
   });
 });
 

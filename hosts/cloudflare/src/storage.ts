@@ -109,12 +109,12 @@ export function runSql<Row = Record<string, unknown>>(db: Database, env: SqlEnv,
 /**
  * Where a Durable Object's file lives in `dataDir`. Names are case-sensitive and unbounded, and file
  * systems may be neither (APFS and NTFS fold case; a file name is at most 255 bytes), so the file is
- * named by a hash of the name's UTF-16 code units (128 bits of SHA-256), then a readable copy of
- * its safe characters: the same name always gets the same file, on any file system, and two names
- * don't share one.
+ * named by a hash of the name (128 bits of SHA-256), then a readable copy of its safe characters:
+ * the same name always gets the same file, on any file system, and two names don't share one.
  */
 export function storagePath(dataDir: string, className: string, name: string): string {
-  const hash = createHash("sha256").update(Buffer.from(name, "utf16le")).digest("hex").slice(0, 32);
+  // encodeURIComponent is one-to-one, and throws on a lone surrogate, as the old file name did.
+  const hash = createHash("sha256").update(encodeURIComponent(name)).digest("hex").slice(0, 32);
   const readable = name.slice(0, 64).replace(/[^A-Za-z0-9._-]/g, "_");
   // The hash goes first: a name like `CON.txt` would otherwise start a file name Windows reserves.
   // `+` never appears in the names older versions wrote (`encodeURIComponent(name)`), so an old

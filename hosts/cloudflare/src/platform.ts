@@ -594,13 +594,14 @@ export class CloudflarePlatform implements PlatformAdapter {
     for (const b of this.wrangler.durableObjects) {
       const dir = join(root, b.className);
       if (!existsSync(dir)) continue;
-      // A file is named by a hash (storagePath); its object's name is inside it, as JSON so a lone
-      // surrogate survives SQLite's UTF-8. Objects come back in name order.
+      // A file is named by a hash (storagePath); its object's name is inside it. Objects come back in
+      // the order of the file names older versions wrote, so a restart reports its nodes as before.
+      const legacyFile = (name: string) => `${encodeURIComponent(name)}.sqlite`;
       const objectNames = readdirSync(dir)
         .filter((file) => file.endsWith(".sqlite"))
         .flatMap((file) => new StorageFile(join(dir, file)).sql<{ value: string }>`select value from _tear_meta where key = 'object'`)
-        .map((row) => JSON.parse(row.value) as string)
-        .sort();
+        .map((row) => row.value)
+        .sort((x, y) => (legacyFile(x) < legacyFile(y) ? -1 : 1));
       for (const objectName of objectNames) {
         const node = `do:${b.className}/${objectName}`;
         if (t.dos.has(node)) continue;
@@ -1278,11 +1279,10 @@ export class CloudflarePlatform implements PlatformAdapter {
       new DoId(
         className,
         store.meta("id") ?? idHexFromName(className, objectName),
-        // The name as given: `name` went through SQLite's UTF-8 text, which folds lone surrogates.
-        store.meta("name") === null ? undefined : objectName,
+        store.meta("name") ?? undefined,
         store.meta("jurisdiction") ?? undefined,
       );
-    if (store.meta("object") === null) store.setMeta("object", JSON.stringify(objectName));
+    if (store.meta("object") === null) store.setMeta("object", objectName);
     if (store.meta("id") === null) {
       store.setMeta("id", known.toString());
       if (known.name !== undefined) store.setMeta("name", known.name);

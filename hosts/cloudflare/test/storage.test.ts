@@ -46,7 +46,7 @@ describe("storage files", () => {
   test("storagePath: one file per name, the same on every call, that any file system can hold", () => {
     const file = (name: string) => basename(storagePath("/data", "Counter", name));
     expect(file("Room")).toBe(file("Room"));
-    const names = ["Room", "room", "a b", "a_b", "é", "e\u0301", "\ud800", "\ud801", "\ufffd", "", "..", "房".repeat(20), "x".repeat(100_000)];
+    const names = ["Room", "room", "a b", "a_b", "é", "e\u0301", "\ufffd", "", "..", "房".repeat(20), "x".repeat(100_000)];
     const files = names.map(file);
     // Distinct even after folding case, as APFS and NTFS do.
     expect(new Set(files.map((f) => f.toLowerCase())).size).toBe(names.length);
@@ -54,6 +54,8 @@ describe("storage files", () => {
       expect(f).toMatch(/^[0-9a-f]{32}\+[A-Za-z0-9._-]{0,64}\.sqlite$/);
       expect(Buffer.byteLength(f)).toBeLessThanOrEqual(255);
     }
+    // A lone surrogate is refused, as it was when the file was named `encodeURIComponent(name)`.
+    expect(() => file("\ud800")).toThrow(URIError);
     // Windows reserves CON, NUL, COM1, … even with an extension: the hash comes first.
     for (const name of ["CON.txt", "NUL.foo", "COM1.x"]) expect(file(name)).toMatch(/^[0-9a-f]{32}\+/);
     // Older versions named the file `encodeURIComponent(name).sqlite`: an object whose name is
