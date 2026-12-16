@@ -2896,6 +2896,11 @@ fn refused_width(project: &Project, args: &[&str], human: bool, says: &str) {
         "{args:?} is a usage error, not a failing test: {text}"
     );
     assert!(text.contains(says), "{args:?} must say {says:?}: {text}");
+    // Refused before any trial: no test of the run printed a report, a pass included.
+    assert!(
+        out.stdout.is_empty(),
+        "{args:?}: no test runs before the refusal: {text}"
+    );
     assert!(
         !text.contains("tpbt1_") && !text.contains("replay:"),
         "{args:?}: a usage error prints no replay token: {text}"
@@ -2946,8 +2951,22 @@ fn a_concurrency_wider_than_the_test_declares_is_refused_before_any_trial() {
         false,
         r#"--concurrency 2 is wider than test "rust-counter" declares (none)"#,
     );
+    // So is a host started with --host (the crate above built its binary).
+    let bin = rust_host_bin();
+    refused_width(
+        &project,
+        &[
+            "test",
+            "--host",
+            bin.to_str().unwrap(),
+            "--concurrency",
+            "2",
+        ],
+        false,
+        r#"--concurrency 2 is wider than test "rust-counter" declares (none)"#,
+    );
 
-    // A token found at the declared width replays and shrinks at it, and is refused wider.
+    // A token found at the declared width replays at it, and is refused wider.
     let found = json(
         &project.tear(&[
             "test",
@@ -3004,4 +3023,18 @@ fn a_concurrency_wider_than_the_test_declares_is_refused_before_any_trial() {
         );
         assert_eq!(run["status"], "pass", "{file} --concurrency {width}: {run}");
     }
+    // Narrower than declared runs too: the width need not equal the test's.
+    let wider_test = Project::new();
+    wider_test.install(
+        "wide.tear.ts",
+        &fixtures::CONCURRENCY.replace("concurrency: 2,", "concurrency: 3,"),
+    );
+    let run = json(
+        &wider_test.tear(&["test", "wide.tear.ts", "--concurrency", "2", "--runs", "5"]),
+        0,
+    );
+    assert_eq!(
+        run["status"], "pass",
+        "--concurrency 2 under a declared 3: {run}"
+    );
 }
