@@ -1958,6 +1958,106 @@ fn a_label_free_run_keeps_the_report_shape_without_label_fields() {
 }
 
 #[test]
+fn explore_reports_actions_offered_and_never_chosen() {
+    const ACTIONS: &str = r#"import { assert, choice, host, test } from "@tear/mbt";
+
+type Act = { op: "Inc" } | { op: "Skip" };
+class Counter {
+  count = 0;
+}
+
+const app = host<Counter, Act, { count: number }, { count: number }>({
+  open: () => new Counter(),
+  act(counter, action) {
+    if (action.op === "Inc") counter.count += 1;
+    return { count: counter.count };
+  },
+  observe: (counter) => ({ count: counter.count }),
+});
+
+export default test<Act, { count: number }, { app: typeof app }>({
+  id: "actions-never",
+  maxSteps: 3,
+  hosts: { app },
+  state: () => ({ count: 0 }),
+  choices: () => [choice({ op: "Inc" as const }), choice<Act>({ op: "Skip" })],
+  act(w, action) {
+    if (action.op === "Inc") w.state.count += 1;
+    w.hosts.app.send(action);
+  },
+  check(w) {
+    assert(w.snapshots.app.count === w.state.count, "count-agrees");
+  },
+});
+"#;
+    let project = Project::new();
+    project.install("actions.tear.ts", ACTIONS);
+    let args = [
+        "test",
+        "actions.tear.ts",
+        "--runs",
+        "2",
+        "--seed",
+        "1",
+        "--max-steps",
+        "3",
+        "--weight",
+        "Skip=0",
+    ];
+    let rep = json(&project.tear(&args), 0);
+    assert_eq!(rep["status"], "pass", "{rep}");
+    assert_eq!(
+        rep["actions"],
+        json!([
+            { "tag": "Inc", "offered": 6, "chosen": 6, "trials": 2 },
+            { "tag": "Skip", "offered": 6, "chosen": 0, "trials": 0 },
+        ]),
+        "{rep}"
+    );
+    assert!(rep.get("actionsDropped").is_none(), "{rep}");
+
+    let human = project.tear_human(&args);
+    assert_eq!(human.status.code(), Some(0), "{}", said(&human));
+    let text = said(&human);
+    assert!(
+        text.contains("  actions never chosen: Skip (offered 6 steps)"),
+        "{text}"
+    );
+
+    let token = rep["lastReplayToken"].as_str().expect("a token");
+    let replay = json(
+        &project.tear(&["test", "actions.tear.ts", "--replay", token]),
+        0,
+    );
+    assert_eq!(replay["status"], "pass", "{replay}");
+    assert!(replay.get("actions").is_none(), "{replay}");
+
+    let seeds = json(
+        &project.tear(&[
+            "test",
+            "actions.tear.ts",
+            "--seeds",
+            "1..2",
+            "--runs",
+            "1",
+            "--max-steps",
+            "2",
+            "--weight",
+            "Skip=0",
+        ]),
+        0,
+    );
+    assert_eq!(
+        seeds["actions"],
+        json!([
+            { "tag": "Inc", "offered": 4, "chosen": 4, "trials": 2 },
+            { "tag": "Skip", "offered": 4, "chosen": 0, "trials": 0 },
+        ]),
+        "{seeds}"
+    );
+}
+
+#[test]
 fn rust_labels_report_labels_witnesses_boot_labels_and_replay_without_an_aggregate() {
     let root = repo_root();
     let manifest = rust_host_manifest();

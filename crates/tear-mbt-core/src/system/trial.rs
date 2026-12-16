@@ -5,6 +5,7 @@ use super::fabric::{Fabric, ReadyItem, Unhooked};
 use super::message::{HostError, HostErrorKind, HostReply};
 use super::run::{SysPort, SystemNeed, TurnItem};
 use super::{ExportServiceStep, SystemExportStep, SystemFailureKind, SystemRunConfig, SystemStep};
+use crate::actions::TrialActions;
 use crate::guided::types::Masks;
 use crate::labels::CheckPoint;
 use crate::schedule::{
@@ -77,6 +78,7 @@ pub(crate) struct TrialOut {
     pub stop_batch: bool,
     pub check_points: Vec<CheckPoint>,
     pub boot_labels: Vec<Label>,
+    pub actions: TrialActions,
 }
 
 /// A send that went pending: its reply is delivered when its done entry arrives.
@@ -1665,6 +1667,8 @@ pub(crate) async fn run_trial(
     let capture: Capture = capture.into();
     let mut trial = Trial::new(port, sys, rc, seed, capture);
     let explicit_replay = matches!(&source, Source::Replay { .. });
+    let exploring = matches!(source, Source::Explore { .. });
+    let mut actions = TrialActions::default();
     let (frames, what, max_steps) = match &source {
         Source::Explore {
             max_steps, points, ..
@@ -1708,6 +1712,7 @@ pub(crate) async fn run_trial(
             stop_batch: false,
             check_points: Vec::new(),
             boot_labels: Vec::new(),
+            actions: TrialActions::default(),
         };
     }
 
@@ -1810,6 +1815,9 @@ pub(crate) async fn run_trial(
             }
             break;
         };
+        if exploring {
+            actions.record_step(&drawable, &frame);
+        }
         let action = match trace_step {
             TraceStep::Action(a) => a,
             TraceStep::Round { .. } => {
@@ -1974,6 +1982,7 @@ pub(crate) async fn run_trial(
         stop_batch: trial.stop_batch,
         check_points: trial.check_points,
         boot_labels: trial.boot_labels,
+        actions,
     }
 }
 

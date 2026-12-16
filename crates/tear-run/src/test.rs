@@ -6,7 +6,7 @@ use crate::host_link::{HostCommand, HostLink, LinkHost, ProcessLink, SocketLink}
 use crate::system::{self, Divergence, SystemHosts};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 use tear_mbt_core::diff_values;
@@ -22,9 +22,10 @@ use tear_mbt_core::system::{
 use tear_mbt_core::tape::StepFrame;
 use tear_mbt_core::test::CoverRequirement;
 use tear_mbt_core::{
-    coverage_status, evaluate_coverage, format_coverage_failure, merge_label_summaries,
-    BootOutcome, CoverageOutcome, CoverageStatus, CoverageVerdict, HostAdapter, LabelAggregate,
-    LabelSummary, Masks, Need, StepCommand, StepNext, StepOutcome, TestStepper,
+    coverage_status, evaluate_coverage, format_coverage_failure, merge_action_summaries,
+    merge_label_summaries, ActionMergePart, ActionSummary, BootOutcome, CoverageOutcome,
+    CoverageStatus, CoverageVerdict, HostAdapter, LabelAggregate, LabelSummary, Masks, Need,
+    StepCommand, StepNext, StepOutcome, TestStepper,
 };
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_pbt_core::TokenDecodeError;
@@ -175,6 +176,14 @@ pub struct BatchReport {
     pub coverage_message: Option<String>,
     /// The first unmet cover label's witness token, when it has one.
     pub coverage_replay_token: Option<String>,
+    /// How often each choice action was offered and chosen over explored trials.
+    pub actions: Vec<ActionSummary>,
+    /// Distinct dropped action tags when the 256-tag cap was reached.
+    pub actions_dropped: usize,
+    /// The dropped count is a lower bound (the dropped-tag set filled).
+    pub actions_dropped_at_least: bool,
+    /// Distinct dropped action tag identities, kept for merging seeds.
+    pub actions_dropped_tags: BTreeSet<String>,
 }
 
 impl BatchReport {
@@ -383,6 +392,10 @@ impl<L: HostLink> SingleTest<L> {
             coverage_verdict: None,
             coverage_message: None,
             coverage_replay_token: None,
+            actions: Vec::new(),
+            actions_dropped: 0,
+            actions_dropped_at_least: false,
+            actions_dropped_tags: BTreeSet::new(),
         };
         for seed in &out.seeds {
             let report = &seed.report;
@@ -438,6 +451,10 @@ impl<L: HostLink> SingleTest<L> {
                 out.coverage_verdict = report.coverage_verdict;
                 out.coverage_message = report.coverage_message.clone();
                 out.coverage_replay_token = report.coverage_replay_token.clone();
+                out.actions = report.actions.clone();
+                out.actions_dropped = report.actions_dropped;
+                out.actions_dropped_at_least = report.actions_dropped_at_least;
+                out.actions_dropped_tags = report.actions_dropped_tags.clone();
             }
         } else {
             let passing: Vec<usize> = out
@@ -459,6 +476,20 @@ impl<L: HostLink> SingleTest<L> {
             out.coverage_verdict = verdict;
             out.coverage_message = message;
             out.coverage_replay_token = token;
+            let parts: Vec<ActionMergePart> = out
+                .seeds
+                .iter()
+                .map(|s| ActionMergePart {
+                    actions: s.report.actions.clone(),
+                    dropped_tags: s.report.actions_dropped_tags.clone(),
+                    dropped_at_least: s.report.actions_dropped_at_least,
+                })
+                .collect();
+            let merged = merge_action_summaries(&parts);
+            out.actions_dropped = merged.dropped();
+            out.actions_dropped_at_least = merged.dropped_at_least;
+            out.actions = merged.actions;
+            out.actions_dropped_tags = merged.dropped_tags;
         }
         out
     }
@@ -1077,6 +1108,10 @@ mod tests {
             coverage_verdict: None,
             coverage_message: None,
             coverage_replay_token: None,
+            actions: Vec::new(),
+            actions_dropped: 0,
+            actions_dropped_at_least: false,
+            actions_dropped_tags: BTreeSet::new(),
         }
     }
 

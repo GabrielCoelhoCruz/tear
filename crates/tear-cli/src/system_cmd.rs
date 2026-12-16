@@ -35,8 +35,9 @@ use tear_mbt_core::system::{
 };
 use tear_mbt_core::test::{glob_match, CoverRequirement, TestInfo};
 use tear_mbt_core::{
-    coverage_status, evaluate_coverage, format_coverage_failure, merge_label_summaries,
-    CoverageOutcome, CoverageStatus, CoverageVerdict, LabelAggregate, LabelSummary,
+    coverage_status, evaluate_coverage, format_coverage_failure, merge_action_summaries,
+    merge_label_summaries, ActionMergePart, CoverageOutcome, CoverageStatus, CoverageVerdict,
+    LabelAggregate, LabelSummary,
 };
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_run::system::{drive, DriverProcess, SystemHostSpec, SystemHosts, Transcript};
@@ -642,6 +643,21 @@ impl SystemFile {
                         },
                     );
                 }
+                let action_parts: Vec<ActionMergePart> = seed_reports
+                    .iter()
+                    .map(|r| ActionMergePart {
+                        actions: r.actions.clone(),
+                        dropped_tags: r.actions_dropped_tags.clone(),
+                        dropped_at_least: r.actions_dropped_at_least,
+                    })
+                    .collect();
+                let merged_actions = merge_action_summaries(&action_parts);
+                crate::test_format::insert_action_report_fields(
+                    &mut out,
+                    &merged_actions.actions,
+                    merged_actions.dropped(),
+                    merged_actions.dropped_at_least,
+                );
                 (out, None)
             }
             SystemMode::Explore if workers > 1 => {
@@ -1110,6 +1126,12 @@ fn explore_json(rep: &SystemReport, keep_going: bool) -> Value {
             message: rep.coverage_message.as_deref(),
             token: rep.coverage_replay_token.as_deref(),
         },
+    );
+    crate::test_format::insert_action_report_fields(
+        &mut out,
+        &rep.actions,
+        rep.actions_dropped,
+        rep.actions_dropped_at_least,
     );
     out
 }
@@ -1908,6 +1930,11 @@ fn human(sys: &SystemFile, opts: &SystemOpts, r: &Value, verdict: Verdict) -> St
                     .as_u64()
                     .map_or_else(|| dropped.to_string(), |n| n.to_string())
             ));
+        }
+    }
+    if let Some(actions) = r.get("actions") {
+        if let Some(line) = crate::test_format::actions_never_chosen_line(actions) {
+            lines.push(line);
         }
     }
     let f = &r["failure"];
@@ -3230,6 +3257,10 @@ mod tests {
             coverage_verdict: verdict,
             coverage_message: message.map(str::to_owned),
             coverage_replay_token: token.map(str::to_owned),
+            actions: Vec::new(),
+            actions_dropped: 0,
+            actions_dropped_at_least: false,
+            actions_dropped_tags: Default::default(),
         }
     }
 
