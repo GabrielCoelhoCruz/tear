@@ -287,6 +287,16 @@ fn pbt_verify_refuses_a_mistyped_runner_or_family_as_a_usage_error() {
             assert!(out.stdout.is_empty(), "{args:?}: {}", said(&out));
             assert_eq!(String::from_utf8_lossy(&out.stderr), expected, "{args:?}");
         }
+
+        // `bun run verify:pbt` runs the spec's harness without tear in front of it.
+        let direct = Command::new("bun")
+            .args(["pbt/spec/verify.ts", flag, typo])
+            .current_dir(support::repo_root())
+            .output()
+            .unwrap();
+        assert_eq!(direct.status.code(), Some(3), "{}", said(&direct));
+        assert!(direct.stdout.is_empty(), "{}", said(&direct));
+        assert_eq!(String::from_utf8_lossy(&direct.stderr), expected);
     }
 }
 
