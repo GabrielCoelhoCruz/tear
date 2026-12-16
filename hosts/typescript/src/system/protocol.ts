@@ -437,30 +437,47 @@ export type SystemReply =
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-/** The `TypeError` message this engine's `JSON.stringify` throws at a bigint (Bun and Node differ). */
-const BIGINT_MESSAGE = (() => {
-  try {
-    JSON.stringify(0n);
-  } catch (e) {
-    return (e as Error).message;
-  }
-  return undefined;
+/** The `TypeError` messages `JSON.stringify` throws at a bigint: JavaScriptCore (Bun) and V8 (Node). */
+const BIGINT_MESSAGES: ReadonlySet<unknown> = new Set(["JSON.stringify cannot serialize BigInt.", "Do not know how to serialize a BigInt"]);
+
+/**
+ * Whether `e` is a real error object, not a proxy, asked without running any of the app's code:
+ * `Error.isError` (Bun), else Node's `util.types.isNativeError`, else `undefined` (unknown).
+ */
+const isNativeError: (e: unknown) => boolean | undefined = (() => {
+  const isError = (Error as { isError?: (e: unknown) => boolean }).isError;
+  if (typeof isError === "function") return isError;
+  const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
+  const util = node?.getBuiltinModule?.("node:util") as { types?: { isNativeError?: (e: unknown) => boolean } } | undefined;
+  const native = util?.types?.isNativeError;
+  return typeof native === "function" ? native : () => undefined;
 })();
+
+/** Whether `e` is the engine's own bigint `TypeError`, read from its own data properties only. */
+function engineBigintError(e: unknown): boolean {
+  const native = isNativeError(e);
+  if (native === false) return false;
+  try {
+    if (typeof e !== "object" || e === null || Object.getPrototypeOf(e) !== TypeError.prototype) return false;
+    const message = Object.getOwnPropertyDescriptor(e, "message");
+    return message !== undefined && "value" in message && BIGINT_MESSAGES.has(message.value);
+  } catch {
+    return false; // only an engine without either check gets here, for a proxy whose trap throws
+  }
+}
 
 /**
  * `value` as JSON text, in one walk, with a bigint (or a boxed one) refused as a `ProtocolError`.
- * The engine's own bigint error is turned into it: a replacer function would take the engine off
- * its fast stringify path, and running the plain call first and a replacer after it would read
- * the app's getters, `toJSON` and proxies twice. Every other error is thrown as it is.
+ * A replacer function would take the engine off its fast stringify path, and running the plain
+ * call first and a replacer after it would read the app's getters, `toJSON` and proxies twice, so
+ * the engine's own bigint error is turned into it instead. Every other error is thrown as it is.
  * Exported for its equivalence test.
  */
 export function appJson(value: unknown): string {
   try {
     return JSON.stringify(value);
   } catch (e) {
-    if (e instanceof TypeError && e.message === BIGINT_MESSAGE) {
-      throw new ProtocolError("a bigint inside an app value can't be sent as JSON; convert it first");
-    }
+    if (engineBigintError(e)) throw new ProtocolError("a bigint inside an app value can't be sent as JSON; convert it first");
     throw e;
   }
 }

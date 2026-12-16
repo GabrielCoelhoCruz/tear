@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { runInNewContext } from "node:vm";
+import { spawnSync } from "node:child_process";
+import { createContext, runInContext } from "node:vm";
 import {
   type DriverWorld,
   ProtocolError,
@@ -62,6 +63,10 @@ function rng(seed: number): () => number {
   };
 }
 
+/** One other realm for every foreign value: a context per value is slow and heavy. */
+const realm = createContext({});
+const foreign = (code: string): unknown => runInContext(code, realm);
+
 const raw = (json: string): unknown => (JSON as unknown as { rawJSON(text: string): unknown }).rawJSON(json);
 const wave = "hello\u{1F44B}";
 const strings = ["", "a", wave, wave.slice(0, 6), "\uDC4B", "\\ud83d", 'q"uote', "line\nbreak", "\u0000", " ", "é"];
@@ -88,7 +93,7 @@ function gen(next: () => number, depth: number, calls: string[], kinds: Set<stri
     kind("string", () => pick(strings)),
     kind("bigint", () => pick([0n, 1n, -(2n ** 70n)])),
     kind("boxed bigint", () => Object(pick([1n, 0n]))),
-    kind("boxed bigint from another realm", () => runInNewContext("Object(3n)")),
+    kind("boxed bigint from another realm", () => foreign("Object(3n)")),
     kind("boxed string", () => new String(pick(strings))),
     kind("boxed number", () => new Number(pick([1, Number.NaN]))),
     kind("boxed boolean", () => new Boolean(false)),
@@ -97,7 +102,7 @@ function gen(next: () => number, depth: number, calls: string[], kinds: Set<stri
     kind("symbol", () => Symbol("s")),
     kind("function", () => () => 1),
     kind("raw JSON", () => raw(pick(['"x"', "1", "null", '"\\ud83d"']))),
-    kind("string from another realm", () => runInNewContext("new String('realm')")),
+    kind("string from another realm", () => foreign("new String('realm')")),
     kind("map", () => new Map([[1, 2]])),
     kind("typed array", () => new Uint8Array([1, 2])),
   ];
@@ -262,23 +267,74 @@ describe("appJson gives the naive bigint-refusing stringify's exact text or erro
     }
   });
 
-  test("an app error is thrown as it is, even one worded like the engine's bigint error", () => {
-    const worded = new RangeError("JSON.stringify cannot serialize BigInt.");
-    expect(() =>
-      appJson({
-        get x() {
-          throw worded;
-        },
-      }),
-    ).toThrow(worded);
-    const mine = new TypeError("mine");
-    expect(() =>
-      appJson({
-        get x() {
-          throw mine;
-        },
-      }),
-    ).toThrow(mine);
+  /** What `appJson` threw, compared by identity: reading its fields could run the app's code. */
+  const thrown = (value: unknown): unknown => {
+    try {
+      appJson(value);
+    } catch (e) {
+      return e;
+    }
+    throw new Error("appJson didn't throw");
+  };
+  const throwing = (e: unknown) => ({
+    get x(): never {
+      throw e;
+    },
+  });
+
+  test("an app error is thrown as it is, the same object, without reading it", () => {
+    for (const e of [new RangeError("JSON.stringify cannot serialize BigInt."), new TypeError("mine"), foreign("new TypeError('Do not know how to serialize a BigInt')"), "a string", 7, null]) {
+      expect(thrown(throwing(e))).toBe(e);
+    }
+    // A proxy as the thrown value: none of its traps run, and a trap that throws can't replace it.
+    let traps = 0;
+    const proxy = new Proxy(new TypeError("JSON.stringify cannot serialize BigInt."), {
+      get: (t, k) => (traps++, Reflect.get(t, k)),
+      getPrototypeOf: () => {
+        traps++;
+        throw new Error("trap");
+      },
+      getOwnPropertyDescriptor: (t, k) => (traps++, Reflect.getOwnPropertyDescriptor(t, k)),
+    });
+    expect(thrown(throwing(proxy))).toBe(proxy);
+    expect(traps).toBe(0);
+    // A TypeError whose message is a getter: it isn't run.
+    let reads = 0;
+    const getter = Object.defineProperty(new TypeError(), "message", {
+      get: () => (reads++, "JSON.stringify cannot serialize BigInt."),
+    });
+    expect(thrown(throwing(getter))).toBe(getter);
+    expect(reads).toBe(0);
+  });
+
+  test("known difference: an app's own TypeError worded exactly like the engine's bigint error is refused as a bigint", () => {
+    // The engine's error carries no mark of where it was thrown, so this one can't be told apart.
+    expect(thrown(throwing(new TypeError("JSON.stringify cannot serialize BigInt.")))).toEqual(new ProtocolError(BIGINT));
+    expect(thrown({ get x() { return JSON.stringify({ n: 1n }); } })).toEqual(new ProtocolError(BIGINT));
+  });
+
+  test("on an engine with neither Error.isError nor util.types.isNativeError, a thrown proxy still comes out as it is", () => {
+    const script = `
+      delete Error.isError;
+      delete process.getBuiltinModule;
+      const { appJson } = await import(${JSON.stringify(new URL("../../src/system/protocol.ts", import.meta.url).pathname)});
+      const proxy = new Proxy(new TypeError("x"), { getPrototypeOf() { throw new Error("trap"); } });
+      try { appJson({ get x() { throw proxy; } }); } catch (e) { console.log(e === proxy ? "same" : "replaced: " + e.message); }
+      try { appJson({ n: 1n }); } catch (e) { console.log(e.constructor.name); }
+    `;
+    const run = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
+    expect(run.stdout.trim().split("\n")).toEqual(["same", "ProtocolError"]);
+  });
+
+  test("a BigInt.prototype.toJSON present while the module loads doesn't change how a bigint is refused later", () => {
+    const script = `
+      BigInt.prototype.toJSON = () => "ok";
+      const { appJson } = await import(${JSON.stringify(new URL("../../src/system/protocol.ts", import.meta.url).pathname)});
+      delete BigInt.prototype.toJSON;
+      try { appJson({ n: 1n }); console.log("sent"); } catch (e) { console.log(e.constructor.name + ": " + e.message); }
+    `;
+    const run = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
+    expect(run.stdout.trim()).toBe(`ProtocolError: ${BIGINT}`);
   });
 });
 
