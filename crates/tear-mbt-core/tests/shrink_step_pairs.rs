@@ -44,7 +44,7 @@ fn fails(prefix: &[u64], a: &[u64]) -> bool {
     let Some((&FIRE, mid)) = rest.split_last() else {
         return false;
     };
-    !mid.is_empty() && mid.len() % 2 == 0 && mid.chunks(2).all(|p| p == [OPEN, CLOSE])
+    !mid.is_empty() && mid.len().is_multiple_of(2) && mid.chunks(2).all(|p| p == [OPEN, CLOSE])
 }
 
 fn origin() -> FailureOrigin {
@@ -77,7 +77,7 @@ fn shrink(prefix: &[u64], run: &[u64], cfg: ShrinkConfig) -> (Vec<u64>, usize) {
 
 /// The prefix a `len`-step run starts with: one START for even lengths, two for odd ones.
 fn prefix_of(len: usize) -> &'static [u64] {
-    if len % 2 == 0 {
+    if len.is_multiple_of(2) {
         &[START]
     } else {
         &[START, START]
@@ -140,21 +140,27 @@ fn a_minimal_run_is_left_alone() {
     }
 }
 
+/// The pair candidate is the 9th trial on the 6-step run: header normalization, then 6
+/// size-3 deletions (the suffix one twice, with HealAndDrain), then the first size-2
+/// deletion. It counts against `max_trials` like any other candidate.
 #[test]
 fn pair_deletion_draws_from_the_shared_trial_budget() {
-    for max_trials in [1, 3, 8] {
+    let run = [START, OPEN, CLOSE, OPEN, CLOSE, FIRE];
+    let with_budget = |max_trials| {
         let cfg = ShrinkConfig {
             max_trials,
             ..ShrinkConfig::default()
         };
-        let (shrunk, trials) = shrink(prefix_of(31), &run_of(31), cfg);
-        assert!(
-            trials <= max_trials,
-            "{trials} trials ran with max_trials = {max_trials}"
-        );
-        assert!(
-            fails(prefix_of(31), &shrunk),
-            "a budget-capped shrink still keeps a failing run"
-        );
-    }
+        shrink(&[START], &run, cfg)
+    };
+    assert_eq!(
+        with_budget(8),
+        (run.to_vec(), 8),
+        "one trial short of the pair"
+    );
+    assert_eq!(
+        with_budget(9),
+        (MINIMAL.to_vec(), 9),
+        "the 9th trial deletes it"
+    );
 }
