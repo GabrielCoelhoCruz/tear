@@ -335,6 +335,9 @@ pub struct ProcessLink {
     echo: Option<String>,
     /// Shared memory page for Ring-1 native determinism when enabled.
     shm: Option<tear_det::TearShm>,
+    /// tear started this process with the macOS shim and hasn't yet seen it claim `shm`:
+    /// checked at the process's first frame.
+    shim_unconfirmed: bool,
     /// Optional per-host virtual PID applied when Ring-1 is enabled.
     vpid: Option<u32>,
     /// Optional initial virtual epoch (ns) applied when creating a fresh `TEAR_SHM`.
@@ -371,6 +374,7 @@ impl ProcessLink {
             stderr_data_root: Vec::new(),
             echo: None,
             shm: None,
+            shim_unconfirmed: false,
             vpid: None,
             initial_epoch_ns: None,
             shm_path: None,
@@ -582,6 +586,19 @@ fn spawn_error(
     message
 }
 
+/// The error for a process tear started with the determinism shim that came up without it.
+fn shim_missing_error(program: &std::path::Path) -> String {
+    format!(
+        "the determinism shim didn't load in the host started from {program:?}: tear set \
+         DYLD_INSERT_LIBRARIES and TEAR_DET_LIB, but the process never attached to its clock. \
+         macOS drops DYLD_* variables when it runs a protected binary such as /bin/sh or \
+         /usr/bin/env, so a script launcher loses them. Start the host from the binary itself \
+         (TEAR_NODE or TEAR_BUN naming node or bun, not a script), or set TEAR_DET=0 to run \
+         without native determinism. A TEAR_DET_LIB naming a shim from an older tear fails \
+         the same way"
+    )
+}
+
 impl ProcessLink {
     /// The determinism configuration a spawn uses: the command's own [`tear_det::DetConfig`] (or a
     /// default chosen from `default_ring1` and `TEAR_DET`), with the seed, vpid, home, loopback
@@ -720,6 +737,10 @@ impl HostLink for ProcessLink {
             &effective_det,
             self.shm.as_ref().map(tear_det::TearShm::path),
         );
+        // Only the macOS shim marks the page; Linux keeps LD_PRELOAD through scripts.
+        self.shim_unconfirmed = cfg!(target_os = "macos")
+            && self.shm.is_some()
+            && det_env.env.iter().any(|(k, _)| k == "TEAR_DET_LIB");
 
         let mut command = det_env.build_command(&self.cmd.program, &self.cmd.args);
         // A group of its own, so stopping the host stops what it started.
@@ -847,7 +868,18 @@ impl HostLink for ProcessLink {
     fn recv(&mut self, timeout: Duration) -> Result<Vec<u8>, String> {
         let running = self.child.as_ref().ok_or("host process is not running")?;
         match running.rx.recv_timeout(timeout) {
-            Ok(ReaderMsg::Frame(line)) => Ok(line),
+            Ok(ReaderMsg::Frame(line)) => {
+                // The shim claims the page before the image's main runs, so by the process's
+                // first frame the page names it if the image that answers loaded the shim.
+                let pid = running.child.id();
+                if std::mem::take(&mut self.shim_unconfirmed)
+                    && self.shm.as_ref().is_some_and(|shm| shm.shim_pid() != pid)
+                {
+                    let _ = self.stop(Duration::ZERO);
+                    return Err(shim_missing_error(&self.cmd.program));
+                }
+                Ok(line)
+            }
             Ok(ReaderMsg::TooLarge(bytes)) => {
                 let _ = self.stop(Duration::from_millis(50));
                 Err(ProtocolError::FrameTooLarge {

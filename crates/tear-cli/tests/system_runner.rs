@@ -2442,6 +2442,94 @@ fn effect_hosts_run_on_node_pure_and_mixed_and_twice_the_same() {
     }
 }
 
+/// On macOS, a TEAR_NODE that is a `#!/bin/sh` script loses DYLD_INSERT_LIBRARIES (SIP drops it
+/// through /bin/sh), so its host would run on the real clock: the open fails, naming the cause.
+/// The node binary itself loads the shim and the same system passes --twice; TEAR_DET=0, the way
+/// out the error names, opens through the script.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_host_started_through_a_sh_script_fails_at_open_on_macos() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = node_project();
+    let effect = std::fs::read_to_string(p.path().join("node/hosts/effect.ts")).unwrap();
+    assert!(
+        effect.contains("dateNow: Date.now()"),
+        "the fixture host changed: the mixed host must reply with the clock"
+    );
+    let real = Command::new("sh")
+        .args(["-c", "command -v node"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_owned();
+    assert!(!real.is_empty(), "these tests need node on PATH");
+    let script = p.path().join("node-script");
+    std::fs::write(&script, format!("#!/bin/sh\nexec '{real}' \"$@\"\n")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |node: &Path, extra: &[&str], det: Option<&str>| -> Value {
+        let mut cmd = Command::new(TEAR_BIN);
+        cmd.args(["--json", "test", "node/effect-mixed.system.ts"])
+            .args(extra)
+            .current_dir(p.path())
+            .env("TEAR_NODE", node)
+            .env_remove("TEAR_DET");
+        if let Some(det) = det {
+            cmd.env("TEAR_DET", det);
+        }
+        let out = cmd.output().unwrap();
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)))
+    };
+
+    let r = run(&script, &["--runs", "1"], None);
+    assert_eq!(r["status"], "fail", "{r}");
+    assert_eq!(r["totalSteps"], 0, "it fails at open, before any step: {r}");
+    let error = r["failure"]["kind"]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("host app (open id 1)")
+            && error.contains("the determinism shim didn't load")
+            && error.contains("node-script")
+            && error.contains("/bin/sh"),
+        "{r}"
+    );
+
+    let r = run(
+        Path::new(&real),
+        &["--schedule", "pct", "--runs", "6", "--twice"],
+        None,
+    );
+    assert_eq!(r["status"], "pass", "{r}");
+    assert_eq!(r["twice"]["same"], true, "{}", r["twice"]);
+
+    let r = run(&script, &["--runs", "1"], Some("0"));
+    assert_eq!(r["status"], "pass", "{r}");
+
+    // The same through TEAR_BUN, for the Bun hosts, though a Bun host also loads the library
+    // late itself (sqlite's loadExtension), which interposes nothing and must not count.
+    let bun = Command::new("sh")
+        .args(["-c", "command -v bun"])
+        .output()
+        .unwrap();
+    let bun = String::from_utf8_lossy(&bun.stdout).trim().to_owned();
+    let bun_script = p.path().join("bun-script");
+    std::fs::write(&bun_script, format!("#!/bin/sh\nexec '{bun}' \"$@\"\n")).unwrap();
+    std::fs::set_permissions(&bun_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(TEAR_BIN)
+        .args(["--json", "test", "chat/chat.system.ts", "--runs", "1"])
+        .current_dir(p.path())
+        .env("TEAR_BUN", &bun_script)
+        .env_remove("TEAR_DET")
+        .output()
+        .unwrap();
+    let r: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(r["status"], "fail", "{r}");
+    let error = r["failure"]["kind"]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("the determinism shim didn't load") && error.contains("bun-script"),
+        "{r}"
+    );
+}
+
 /// A missing node is a clear error naming TEAR_NODE, before any host starts.
 #[test]
 fn a_missing_node_is_reported_naming_tear_node() {

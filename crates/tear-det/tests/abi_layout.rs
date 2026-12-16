@@ -31,6 +31,7 @@ fn tear_shm_abi_offsets_match_c_header_all_platforms() {
     assert_eq!(offset_of!(TearShmRaw, net_strict), 1696);
     assert_eq!(offset_of!(TearShmRaw, allow_loopback_ports_len), 1700);
     assert_eq!(offset_of!(TearShmRaw, allow_loopback_ports), 1704);
+    assert_eq!(offset_of!(TearShmRaw, shim_pid), 1736);
     assert_eq!(std::mem::size_of::<TearShmRaw>(), 4096);
 }
 
