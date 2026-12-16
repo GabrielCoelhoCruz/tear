@@ -265,6 +265,63 @@ fn init_host_rust_builds_a_crate_tear_runs() {
     assert_eq!(passing["passed"], 2, "{passing}");
 }
 
+// `tear init` takes a directory name that starts with a digit, and `test` or `build` is a valid
+// one, but cargo refuses a package named `9lives` or a binary named `build`, and a package named
+// `test` shadows the built-in test crate. The Rust scaffolds must still build, and the host one
+// must still run under tear test.
+#[test]
+fn init_rust_builds_for_a_digit_leading_or_reserved_directory_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("target");
+    let cases = [
+        ("pbt", "9lives"),
+        ("pbt", "test"),
+        ("host", "9lives"),
+        ("host", "build"),
+    ];
+    let mut failed = Vec::new();
+    for (kind, name) in cases {
+        let dest = temp.path().join(kind).join(name);
+        let out = init(&dest, &["--kind", kind, "--lang", "rust"]);
+        assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+        assert!(said(&out).contains("PASS initialized"), "{}", said(&out));
+        let manifest = dest.join("Cargo.toml");
+        let mut run = if kind == "host" {
+            let mut tear = Command::new(tear_bin());
+            tear.args(["--json", "test"])
+                .arg(&manifest)
+                .args(["--runs", "2"]);
+            tear
+        } else {
+            let mut cargo = Command::new("cargo");
+            cargo.args(["test", "--manifest-path"]).arg(&manifest);
+            cargo
+        };
+        let ran = run
+            .env("CARGO_TARGET_DIR", &target)
+            .current_dir(&dest)
+            .output()
+            .expect("run the scaffold");
+        let served = kind != "host"
+            || serde_json::from_slice::<Value>(&ran.stdout)
+                .is_ok_and(|v| v["testId"] == "counter" && v["passed"] == 2);
+        if !ran.status.success() || !served {
+            failed.push(format!(
+                "{kind} {name}:\n{}\n{}",
+                std::fs::read_to_string(&manifest).unwrap(),
+                said(&ran)
+            ));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {} Rust scaffolds fail to build or run:\n{}",
+        failed.len(),
+        cases.len(),
+        failed.join("\n")
+    );
+}
+
 #[test]
 #[ignore = "slow: builds a Swift package with swift build -j 2"]
 fn init_host_swift_builds_a_package_tear_runs() {
