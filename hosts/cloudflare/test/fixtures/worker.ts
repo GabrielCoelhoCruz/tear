@@ -95,7 +95,11 @@ export default {
     if (binding === "unique") return Response.json({ a: env.COUNTER.newUniqueId().toString(), b: env.COUNTER.newUniqueId().toString() });
     const ns = binding === "counter" ? env.COUNTER : binding === "probe" ? env.PROBE : binding === "efx" ? env.EFX : binding === "echo" ? env.LIVE : null;
     if (ns === null || name === undefined) return new Response("no such binding", { status: 404 });
-    const stub = ns.get(ns.idFromName(name));
+    // `?json-name=` carries a name as is, where a URL path segment would arrive percent-encoded.
+    const jsonName = url.searchParams.get("json-name");
+    const id = ns.idFromName(jsonName === null ? name : (JSON.parse(jsonName) as string));
+    // `?by-hex` reaches the object through idFromString: an id with no name.
+    const stub = ns.get(url.searchParams.has("by-hex") ? ns.idFromString(id.toString()) : id);
     const body = req.method === "GET" ? undefined : await req.text();
     return stub.fetch(`http://do.internal/${rest.join("/")}${url.search}`, { method: req.method, body });
   },
@@ -233,6 +237,8 @@ export class Probe {
         }
         return Response.json({ t: await storage.get("t"), u: (await storage.get("u")) ?? null });
       }
+      case "/sql-changes":
+        return Response.json(storage.sql.exec("select total_changes() as n, last_insert_rowid() as id").one());
       case "/sql": {
         storage.sql.exec("create table if not exists seats (seat text primary key, user text)");
         storage.sql.exec("insert into seats values (?, ?)", tag, "alice");
