@@ -55,6 +55,24 @@ private func runLines(_ test: AnyTearTest, _ lines: [String]) throws -> [[String
     try runLines([test], lines)
 }
 
+private func runRawLines(_ test: AnyTearTest, _ lines: [String]) -> [String] {
+    var index = 0
+    let collector = FrameCollector()
+    serveTestsOn(
+        [test],
+        readLine: {
+            guard index < lines.count else { return nil }
+            let line = lines[index]
+            index += 1
+            return line
+        },
+        write: { frame in
+            collector.append(frame)
+        }
+    )
+    return collector.all()
+}
+
 private let t0: UInt64 = 1_767_225_600_000_000_000
 
 private func describe(_ id: Int = 1) -> String {
@@ -845,6 +863,210 @@ private extension RightApp {
         lock.lock()
         defer { lock.unlock() }
         return value
+    }
+}
+
+private struct CollectTest: TearTest {
+    typealias State = Void
+    typealias Action = JSONValue
+
+    func info() -> TestInfo {
+        TestInfo(id: "collect", hosts: ["app"])
+    }
+
+    func hosts() -> [String: AnyTearHost] {
+        ["app": AnyTearHost(NullApp.self)]
+    }
+
+    func choices(_ w: World<Void>) -> [Choice<JSONValue>] {
+        []
+    }
+
+    func act(_ w: inout World<Void>, _ action: JSONValue) throws {
+        _ = w.send("app", action)
+    }
+
+    func check(_ w: World<Void>) throws {
+        if w.step == 0 {
+            w.collect("boot")
+            w.collect("boot")
+            w.collect("phase-b", category: "phase")
+        } else {
+            w.collect("after-step")
+            w.collect("after-step")
+        }
+    }
+}
+
+private struct CollectOutsideTest: TearTest {
+    typealias State = Void
+    typealias Action = JSONValue
+    let hook: String
+
+    func info() -> TestInfo {
+        TestInfo(id: "collect-outside", hosts: ["app"])
+    }
+
+    func hosts() -> [String: AnyTearHost] {
+        ["app": AnyTearHost(NullApp.self)]
+    }
+
+    func choices(_ w: World<Void>) -> [Choice<JSONValue>] {
+        if hook == "choices" { w.collect("bad") }
+        return []
+    }
+
+    func act(_ w: inout World<Void>, _ action: JSONValue) throws {
+        if hook == "act" { w.collect("bad") }
+        _ = w.send("app", action)
+    }
+
+    func reply(_ w: inout World<Void>, _ sent: Sent, _ reply: JSONValue) throws {
+        if hook == "reply" { w.collect("bad") }
+    }
+}
+
+private struct CollectCheckTest: TearTest {
+    typealias State = Void
+    typealias Action = JSONValue
+    let mode: String
+
+    func info() -> TestInfo {
+        TestInfo(id: "collect-check", hosts: ["app"])
+    }
+
+    func hosts() -> [String: AnyTearHost] {
+        ["app": AnyTearHost(NullApp.self)]
+    }
+
+    func choices(_ w: World<Void>) -> [Choice<JSONValue>] {
+        []
+    }
+
+    func check(_ w: World<Void>) throws {
+        switch mode {
+        case "invalid-tag":
+            w.collect("")
+        case "long-tag":
+            w.collect(String(repeating: "x", count: 1025))
+        case "invalid-category":
+            w.collect("ok", category: "")
+        case "long-category":
+            w.collect("ok", category: String(repeating: "c", count: 257))
+        case "too-many":
+            for index in 0..<65 { w.collect("label-\(index)") }
+        case "dedup":
+            w.collect("same")
+            w.collect("same")
+            w.collect("same", category: "phase")
+        default:
+            break
+        }
+    }
+}
+
+final class CollectTests: XCTestCase {
+    func testCollectLabelsAppearOnOpenAndCheckReplies() throws {
+        let frames = try runLines(AnyTearTest(CollectTest()), [
+            open(1, test: "collect"),
+            act(2, #"{"op":"one"}"#),
+            reply(3),
+            check(4),
+            check(5),
+        ])
+        let boot = try XCTUnwrap(frames[0]["labels"] as? [[String: Any]])
+        XCTAssertEqual(boot.count, 2, "boot labels are deduplicated and in first-call order")
+        XCTAssertEqual(boot[0]["tag"] as? String, "boot")
+        XCTAssertNil(boot[0]["category"])
+        XCTAssertEqual(boot[1]["tag"] as? String, "phase-b")
+        XCTAssertEqual(boot[1]["category"] as? String, "phase")
+        XCTAssertTrue(try XCTUnwrap(frames[0]["events"] as? [[String: Any]]).isEmpty)
+
+        let step = try XCTUnwrap(frames[3]["labels"] as? [[String: Any]])
+        XCTAssertEqual(step.count, 1)
+        XCTAssertEqual(step[0]["tag"] as? String, "after-step")
+        XCTAssertNil(step[0]["category"])
+        let again = try XCTUnwrap(frames[4]["labels"] as? [[String: Any]])
+        XCTAssertEqual(again.count, 1)
+        XCTAssertEqual(again[0]["tag"] as? String, "after-step")
+    }
+
+    func testRepliesOmitLabelsWhenUnusedAndStayByteIdentical() throws {
+        let raw = runRawLines(AnyTearTest(CounterTest()), [
+            open(1, test: "counter"),
+            act(2, #"{"add":{"n":2}}"#),
+            reply(3),
+            check(4),
+        ])
+        XCTAssertEqual(raw.count, 4)
+        for frame in raw {
+            XCTAssertFalse(frame.contains(#""labels""#), "no labels field when no labels: \(frame)")
+        }
+        let frames = try raw.map { frame -> [String: Any] in
+            let trimmed = String(frame.dropLast())
+            return try XCTUnwrap(
+                try JSONSerialization.jsonObject(with: Data(trimmed.utf8)) as? [String: Any]
+            )
+        }
+        XCTAssertNil(frames[0]["labels"])
+        XCTAssertNil(frames[3]["labels"])
+    }
+
+    func testCollectOutsideCheckFailsAsDefect() throws {
+        for hook in ["choices", "act", "reply"] {
+            let lines: [String]
+            let failureIndex: Int
+            switch hook {
+            case "choices":
+                lines = [open(1, test: "collect-outside"), choices(2)]
+                failureIndex = 1
+            case "act":
+                lines = [open(1, test: "collect-outside"), act(2, #"{"op":"one"}"#)]
+                failureIndex = 1
+            default:
+                lines = [
+                    open(1, test: "collect-outside"),
+                    act(2, #"{"op":"one"}"#),
+                    reply(3),
+                ]
+                failureIndex = 2
+            }
+            let frames = try runLines(AnyTearTest(CollectOutsideTest(hook: hook)), lines)
+            XCTAssertEqual(frames[failureIndex]["ok"] as? Bool, false, hook)
+            XCTAssertEqual(error(frames[failureIndex])?["kind"] as? String, "defect", hook)
+            XCTAssertEqual(
+                error(frames[failureIndex])?["message"] as? String,
+                "collect is only available in check",
+                hook
+            )
+        }
+    }
+
+    func testCollectValidatesTagsCategoriesAndTheLabelCap() throws {
+        let cases: [(String, String)] = [
+            ("invalid-tag", "collect: tag must be a non-empty string up to 1024 bytes"),
+            ("long-tag", "collect: tag must be a non-empty string up to 1024 bytes"),
+            ("invalid-category", "collect: category must be a non-empty string up to 256 bytes"),
+            ("long-category", "collect: category must be a non-empty string up to 256 bytes"),
+            ("too-many", "collect: more than 64 labels in one check"),
+        ]
+        for (mode, message) in cases {
+            let frames = try runLines(AnyTearTest(CollectCheckTest(mode: mode)), [
+                open(1, test: "collect-check"),
+            ])
+            XCTAssertEqual(frames[0]["ok"] as? Bool, false, mode)
+            XCTAssertEqual(error(frames[0])?["kind"] as? String, "defect", mode)
+            XCTAssertEqual(error(frames[0])?["message"] as? String, message, mode)
+        }
+        let dedup = try runLines(AnyTearTest(CollectCheckTest(mode: "dedup")), [
+            open(1, test: "collect-check"),
+        ])
+        let labels = try XCTUnwrap(dedup[0]["labels"] as? [[String: Any]])
+        XCTAssertEqual(labels.count, 2)
+        XCTAssertEqual(labels[0]["tag"] as? String, "same")
+        XCTAssertNil(labels[0]["category"])
+        XCTAssertEqual(labels[1]["tag"] as? String, "same")
+        XCTAssertEqual(labels[1]["category"] as? String, "phase")
     }
 }
 

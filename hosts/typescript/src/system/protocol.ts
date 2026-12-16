@@ -132,7 +132,26 @@ export interface TestInfo {
   readonly allowPending?: boolean;
   /** Processes a run holds: this host process plus any it declares beside itself (an owned server). */
   readonly processes?: number;
+  /** Coverage requirements in declaration order. */
+  readonly cover?: readonly CoverRequirement[];
 }
+
+/** One label a passing check collected. `category` is omitted when "events". */
+export interface CollectLabel {
+  readonly tag: string;
+  readonly category?: string;
+}
+
+/** One coverage requirement declared on a test. */
+export interface CoverRequirement {
+  readonly label: string;
+  readonly minPercent: number;
+}
+
+/** At most 64 distinct labels may be collected in one check. */
+export const MAX_COLLECT_LABELS = 64;
+export const MAX_COLLECT_TAG_BYTES = 1024;
+export const MAX_COLLECT_CATEGORY_BYTES = 256;
 
 /** One choice the open test offers: an exact action, or a named generator. */
 export type ChoiceWire =
@@ -429,7 +448,7 @@ export interface ReplyFields {
 export type ReplyOutcome = { readonly result: unknown } | { readonly pending: true } | Record<never, never>;
 
 export type SystemReply =
-  | ({ readonly id: number; readonly ok: true } & ReplyOutcome & ReplyFields)
+  | ({ readonly id: number; readonly ok: true; readonly labels?: readonly CollectLabel[] } & ReplyOutcome & ReplyFields)
   | ({ readonly id: number; readonly ok: false; readonly error: SystemError } & ReplyFields);
 
 // ---------------------------------------------------------------------------------------------
@@ -558,6 +577,102 @@ function checkNonEmpty(v: unknown, field: string): string {
   return s;
 }
 
+/** Validates one `collect(tag, category)` call's arguments and returns its wire label. */
+export function collectLabel(tag: unknown, category: unknown, fail: (message: string) => never): CollectLabel {
+  if (typeof tag !== "string" || tag.length === 0 || Buffer.byteLength(tag, "utf8") > MAX_COLLECT_TAG_BYTES) {
+    fail("collect: tag must be a non-empty string up to 1024 bytes");
+  }
+  const cat = category === undefined ? "events" : category;
+  if (typeof cat !== "string" || cat.length === 0 || Buffer.byteLength(cat, "utf8") > MAX_COLLECT_CATEGORY_BYTES) {
+    fail("collect: category must be a non-empty string up to 256 bytes");
+  }
+  return cat === "events" ? { tag } : { tag, category: cat };
+}
+
+/** Validates a cover requirement array, in declaration order. */
+export function validateCover(cover: unknown, fail: (message: string) => never, field = "cover"): CoverRequirement[] {
+  if (!Array.isArray(cover)) fail(`'${field}' must be an array`);
+  const out: CoverRequirement[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < cover.length; i++) {
+    const at = `${field}[${i}]`;
+    const item = cover[i];
+    if (typeof item !== "object" || item === null || Array.isArray(item)) fail(`'${at}' must be an object`);
+    const o = item as Record<string, unknown>;
+    for (const k of Object.keys(o)) if (k !== "label" && k !== "minPercent") fail(`'${at}' unknown field '${k}'`);
+    if (!("label" in o)) fail(`'${at}' missing field 'label'`);
+    if (!("minPercent" in o)) fail(`'${at}' missing field 'minPercent'`);
+    const label = o["label"];
+    if (typeof label !== "string" || label.length === 0 || Buffer.byteLength(label, "utf8") > MAX_COLLECT_TAG_BYTES) {
+      fail(`'${at}.label' must be a non-empty string up to 1024 bytes`);
+    }
+    const minPercent = o["minPercent"];
+    if (typeof minPercent !== "number" || !Number.isFinite(minPercent) || minPercent < 0 || minPercent > 100) {
+      fail(`'${at}.minPercent' must be a finite number in 0..100`);
+    }
+    if (seen.has(label)) fail(`'${field}' label '${label}' is given twice`);
+    seen.add(label);
+    out.push({ label, minPercent });
+  }
+  return out;
+}
+
+/** Validates a `{ label: minPercent }` test declaration map. */
+export function coverRequirementsFromRecord(cover: unknown, fail: (message: string) => never, field = "cover"): CoverRequirement[] {
+  if (typeof cover !== "object" || cover === null || Array.isArray(cover)) {
+    fail(`'${field}' must be an object mapping labels to minimum percentages`);
+  }
+  return validateCover(
+    Object.entries(cover as Record<string, unknown>).map(([label, minPercent]) => ({ label, minPercent })),
+    fail,
+    field,
+  );
+}
+
+function labelsFromValue(value: unknown, fail: (message: string) => never, field: string, fromWire: boolean): CollectLabel[] {
+  if (!Array.isArray(value)) fail(`'${field}' must be an array`);
+  if (value.length > MAX_COLLECT_LABELS) fail(`'${field}' must have at most 64 labels`);
+  const out: CollectLabel[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < value.length; i++) {
+    const at = `${field}[${i}]`;
+    const item = value[i];
+    if (typeof item !== "object" || item === null || Array.isArray(item)) fail(`'${at}' must be an object`);
+    const o = item as Record<string, unknown>;
+    for (const k of Object.keys(o)) if (k !== "tag" && k !== "category") fail(`'${at}' unknown field '${k}'`);
+    if (!("tag" in o)) fail(`'${at}' missing field 'tag'`);
+    const tag = o["tag"];
+    if (typeof tag !== "string" || tag.length === 0 || Buffer.byteLength(tag, "utf8") > MAX_COLLECT_TAG_BYTES) {
+      fail(`'${at}.tag' must be a non-empty string up to 1024 bytes`);
+    }
+    let category: string | undefined;
+    if ("category" in o) {
+      const cat = o["category"];
+      if (typeof cat !== "string" || cat.length === 0 || Buffer.byteLength(cat, "utf8") > MAX_COLLECT_CATEGORY_BYTES) {
+        fail(`'${at}.category' must be a non-empty string up to 256 bytes`);
+      }
+      if (fromWire && cat === "events") fail(`'${at}.category' must omit "events"`);
+      if (cat !== "events") category = cat;
+    }
+    const key = JSON.stringify([category ?? "events", tag]);
+    if (seen.has(key)) fail(`'${at}' is given twice`);
+    seen.add(key);
+    out.push(category === undefined ? { tag } : { tag, category });
+  }
+  return out;
+}
+
+function labelsToJson(labels: readonly CollectLabel[]): Record<string, unknown>[] {
+  return labelsFromValue(
+    labels,
+    (message) => {
+      throw new ProtocolError(message);
+    },
+    "labels",
+    false,
+  ).map((label) => (label.category === undefined ? { tag: label.tag } : { tag: label.tag, category: label.category }));
+}
+
 /** A test's metadata as `describe` sends it. */
 export function testInfoToJson(info: TestInfo): Record<string, unknown> {
   const out: Record<string, unknown> = { id: checkNonEmpty(info.id, "id") };
@@ -572,6 +687,12 @@ export function testInfoToJson(info: TestInfo): Record<string, unknown> {
   if (info.concurrency !== undefined) out["concurrency"] = checkInt(info.concurrency, "concurrency", 2, MAX_U32);
   if (info.allowPending !== undefined) out["allowPending"] = checkBoolean(info.allowPending, "allowPending");
   if (info.processes !== undefined) out["processes"] = checkInt(info.processes, "processes", 1, MAX_U32);
+  if (info.cover !== undefined) {
+    const cover = validateCover(info.cover, (message) => {
+      throw new ProtocolError(message);
+    });
+    if (cover.length > 0) out["cover"] = cover.map(({ label, minPercent }) => ({ label, minPercent }));
+  }
   return out;
 }
 
@@ -861,10 +982,18 @@ function logToJson(log: ScheduleLog): Record<string, unknown> {
 /** Encodes a reply as one line. */
 export function encodeSystemReply(reply: SystemReply): string {
   const out: Record<string, unknown> = { v: SYSTEM_PROTOCOL_VERSION, id: reply.id, ok: reply.ok };
+  let encodedLabels: Record<string, unknown>[] | undefined;
   if (reply.ok) {
+    if (reply.labels !== undefined) {
+      const labels = labelsToJson(reply.labels);
+      if (labels.length > 0) encodedLabels = labels;
+    }
     if ("result" in reply) out["result"] = reply.result === undefined ? null : reply.result;
     if ("pending" in reply) out["pending"] = true;
   } else {
+    if ((reply as { readonly labels?: unknown }).labels !== undefined) {
+      throw new ProtocolError("'labels' comes only on a successful reply");
+    }
     out["error"] = errorToJson(reply.error);
   }
   out["idle"] = true;
@@ -888,6 +1017,7 @@ export function encodeSystemReply(reply: SystemReply): string {
   if (reply.commands !== undefined && reply.commands.length > 0) out["commands"] = commandsToJson(reply.commands, "commands");
   if (reply.nowNs !== undefined) out["nowNs"] = u64(reply.nowNs, "nowNs");
   if (reply.state !== undefined) out["state"] = reply.state;
+  if (encodedLabels !== undefined) out["labels"] = encodedLabels;
   return unicodeOnly(JSON.stringify(out, rejectBigint)) + "\n";
 }
 
@@ -1110,7 +1240,7 @@ export function decodeTestInfo(value: unknown): TestInfo {
 
 function readTestInfo(r: Reader, value: unknown, field: string): TestInfo {
   const o = r.obj(value, field);
-  r.keys(o, ["id", "description", "maxSteps", "bug", "services", "hosts", "concurrency", "allowPending", "processes"]);
+  r.keys(o, ["id", "description", "maxSteps", "bug", "services", "hosts", "concurrency", "allowPending", "processes", "cover"]);
   const info: {
     id: string;
     description?: string;
@@ -1121,6 +1251,7 @@ function readTestInfo(r: Reader, value: unknown, field: string): TestInfo {
     concurrency?: number;
     allowPending?: boolean;
     processes?: number;
+    cover?: CoverRequirement[];
   } = { id: r.nonEmpty(o, "id"), hosts: r.strings(o, "hosts") };
   if ("description" in o) info.description = r.str(o, "description");
   if ("maxSteps" in o) info.maxSteps = r.int(o, "maxSteps", 1, MAX_U32);
@@ -1140,6 +1271,7 @@ function readTestInfo(r: Reader, value: unknown, field: string): TestInfo {
   if ("concurrency" in o) info.concurrency = r.int(o, "concurrency", 2, MAX_U32);
   if ("allowPending" in o) info.allowPending = r.bool(o, "allowPending");
   if ("processes" in o) info.processes = r.int(o, "processes", 1, MAX_U32);
+  if ("cover" in o) info.cover = validateCover(o["cover"], (message) => r.fail(message));
   return info;
 }
 
@@ -1456,7 +1588,7 @@ export function decodeSystemReply(line: string): SystemReply {
   const r = new Reader(id, "reply");
   const common = ["v", "id", "ok", "idle", "out", "nextTimerNs", "timers", "events", "done", "decisions", "nodes", "commands", "nowNs", "state"];
   const ok = r.bool(o, "ok");
-  r.keys(o, ok ? [...common, "result", "pending"] : [...common, "error"]);
+  r.keys(o, ok ? [...common, "labels", "result", "pending"] : [...common, "error"]);
   if (r.has(o, "idle") !== true) r.fail("'idle' must be true");
   const timersObj = r.obj(r.has(o, "timers"), "timers");
   const timers: Record<string, bigint | null> = {};
@@ -1494,13 +1626,17 @@ export function decodeSystemReply(line: string): SystemReply {
     ...("state" in o ? { state: o["state"] } : {}),
   };
   if (!ok) return { id, ok: false, error: readError(r, r.has(o, "error"), "error"), ...fields };
+  const labelsField =
+    "labels" in o
+      ? { labels: labelsFromValue(o["labels"], (message) => r.fail(message), "labels", true) }
+      : {};
   if ("result" in o && "pending" in o) r.fail("a reply has 'result' or 'pending', not both");
   if ("pending" in o) {
     if (o["pending"] !== true) r.fail("'pending' must be true");
-    return { id, ok: true, pending: true, ...fields };
+    return { id, ok: true, pending: true, ...fields, ...labelsField };
   }
-  if ("result" in o) return { id, ok: true, result: o["result"], ...fields };
-  return { id, ok: true, ...fields };
+  if ("result" in o) return { id, ok: true, result: o["result"], ...fields, ...labelsField };
+  return { id, ok: true, ...fields, ...labelsField };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1589,7 +1725,7 @@ export type DriverOp = DriverRequest["op"];
  * An `act` result is `{ commands: [...] }`.
  */
 export type DriverReply =
-  | { readonly id: number; readonly ok: true; readonly result?: unknown; readonly state?: unknown }
+  | { readonly id: number; readonly ok: true; readonly result?: unknown; readonly labels?: readonly CollectLabel[]; readonly state?: unknown }
   | { readonly id: number; readonly ok: false; readonly error: SystemError; readonly state?: unknown };
 
 function checkObject(v: unknown, field: string): Record<string, unknown> {
@@ -1670,12 +1806,21 @@ export function encodeDriverRequest(id: number, request: DriverRequest): string 
 /** Encodes a driver reply as one line. */
 export function encodeDriverReply(reply: DriverReply): string {
   const out: Record<string, unknown> = { v: SYSTEM_PROTOCOL_VERSION, id: reply.id, ok: reply.ok };
+  let encodedLabels: Record<string, unknown>[] | undefined;
   if (reply.ok) {
+    if (reply.labels !== undefined) {
+      const labels = labelsToJson(reply.labels);
+      if (labels.length > 0) encodedLabels = labels;
+    }
     if ("result" in reply) out["result"] = reply.result === undefined ? null : reply.result;
   } else {
+    if ((reply as { readonly labels?: unknown }).labels !== undefined) {
+      throw new ProtocolError("'labels' comes only on a successful reply");
+    }
     out["error"] = errorToJson(reply.error);
   }
   if (reply.state !== undefined) out["state"] = reply.state;
+  if (encodedLabels !== undefined) out["labels"] = encodedLabels;
   return unicodeOnly(JSON.stringify(out, rejectBigint)) + "\n";
 }
 
@@ -1785,11 +1930,15 @@ export function decodeDriverReply(line: string): DriverReply {
   readVersion(o, id);
   const r = new Reader(id, "reply");
   const ok = r.bool(o, "ok");
-  r.keys(o, ok ? ["v", "id", "ok", "result", "state"] : ["v", "id", "ok", "error", "state"]);
+  r.keys(o, ok ? ["v", "id", "ok", "result", "labels", "state"] : ["v", "id", "ok", "error", "state"]);
   const state = "state" in o ? { state: o["state"] } : {};
   if (!ok) return { id, ok: false, error: readError(r, r.has(o, "error"), "error"), ...state };
-  if ("result" in o) return { id, ok: true, result: o["result"], ...state };
-  return { id, ok: true, ...state };
+  const labelsField =
+    "labels" in o
+      ? { labels: labelsFromValue(o["labels"], (message) => r.fail(message), "labels", true) }
+      : {};
+  if ("result" in o) return { id, ok: true, result: o["result"], ...labelsField, ...state };
+  return { id, ok: true, ...labelsField, ...state };
 }
 
 // ---------------------------------------------------------------------------------------------

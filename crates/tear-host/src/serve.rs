@@ -366,6 +366,11 @@ impl Tests {
                     info.id
                 )));
             }
+            if let Some(cover) = &info.cover {
+                if let Err(e) = tear_protocol::check_cover(cover) {
+                    return Err(invalid(format!("test {:?}: {e}", info.id)));
+                }
+            }
             infos.push(info);
         }
         Ok(Self { tests, infos })
@@ -398,7 +403,7 @@ struct Session {
     step_open: bool,
     /// How much of the scheduler's log replies have carried.
     reported: (usize, u64),
-    trial: Box<dyn Any + Send>,
+    trial: Box<dyn Any>,
     round: Vec<QueuedAct>,
     round_expected: usize,
     round_schedule: Option<Schedule>,
@@ -830,6 +835,9 @@ fn serve_on_inner(
                             true,
                             ScheduleLog::default(),
                         );
+                        if reply.ok() {
+                            reply.labels = host.tests[index].check_labels(&*trial);
+                        }
                         out.write(&reply)?;
                         session = Some(Session {
                             test: index,
@@ -1081,7 +1089,7 @@ fn serve_on_inner(
                         };
                         let decisions =
                             take_decisions(test, &*session.trial, &mut session.reported);
-                        out.write(&finish(
+                        let mut reply = finish(
                             test,
                             &mut *session.trial,
                             &session.node,
@@ -1090,7 +1098,11 @@ fn serve_on_inner(
                             true,
                             true,
                             decisions,
-                        ))?;
+                        );
+                        if reply.ok() {
+                            reply.labels = test.check_labels(&*session.trial);
+                        }
+                        out.write(&reply)?;
                     }
                     Request::Evict { .. } => {
                         out.write(&failed(

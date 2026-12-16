@@ -13,8 +13,8 @@ use tear_mbt_core::system::{
     MessageKind, NodeInfo, SystemAdapter, SystemAnswer, SystemNeed, SystemReply, TurnItem,
 };
 use tear_protocol::{
-    decode_reassembled_reply, encode_chunked_frame, encode_request, DoneEntry, ErrorKind, Limits,
-    ReplyOutcome, Request, Schedule, StepSchedules, TurnBody,
+    check_reply_labels, decode_reassembled_reply, encode_chunked_frame, encode_request, DoneEntry,
+    ErrorKind, Limits, ReplyOutcome, Request, Schedule, StepSchedules, TurnBody,
 };
 
 /// How to start one host of a system.
@@ -381,6 +381,10 @@ impl SystemHosts {
                     h.link.fault(true);
                     return Err(with_log(h, format!("a reply for id {} instead", reply.id)));
                 }
+                check_reply_labels(req.op(), &reply).map_err(|e| {
+                    h.link.fault(true);
+                    with_log(h, e.to_string())
+                })?;
                 Ok((line, reply))
             });
         (frame, result)

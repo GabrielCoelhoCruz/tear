@@ -3,8 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
+use std::rc::Rc;
 use std::sync::{Barrier, Mutex};
 use tear_host::{
     expect_eq, g, parallel_round, serve_tests_on, serve_tests_on_chunked, Choice, Failure, Host,
@@ -231,6 +233,7 @@ impl Test for Counter {
             concurrency: None,
             allow_pending: None,
             processes: None,
+            cover: None,
         }
     }
 
@@ -2232,4 +2235,342 @@ fn a_failing_assertion_that_observes_negative_zero_reaches_tear_as_an_assertion(
     // The host keeps serving after the failure.
     assert_eq!(replies.len(), 5);
     assert_eq!(result(&replies[3]), json!({ "level": 0.0 }));
+}
+
+// ---------------------------------------------------------------------------
+// Check labels (collect) and cover requirements
+// ---------------------------------------------------------------------------
+
+struct CollectTest;
+
+impl Test for CollectTest {
+    type State = ();
+    type Action = Value;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "collect".into(),
+            hosts: vec!["app".into()],
+            cover: Some(vec![tear_host::CoverRequirement {
+                label: "boot".into(),
+                min_percent: 50.0,
+            }]),
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", NullHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Value>> {
+        Vec::new()
+    }
+
+    fn act(&self, _w: &mut World<'_, ()>, _action: Value) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ()>) -> Result<(), Failure> {
+        if w.step == 0 {
+            w.collect("boot");
+            w.collect("boot");
+            w.collect_in("phase", "p");
+        } else {
+            w.collect("after-step");
+        }
+        Ok(())
+    }
+}
+
+struct CollectOutside;
+
+impl Test for CollectOutside {
+    type State = ();
+    type Action = Value;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "outside".into(),
+            hosts: vec!["app".into()],
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", NullHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, w: &World<'_, ()>) -> Vec<Choice<Value>> {
+        w.collect("bad");
+        Vec::new()
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, _action: Value) -> Result<(), Failure> {
+        w.collect("bad");
+        Ok(())
+    }
+}
+
+struct CollectInReply;
+
+impl Test for CollectInReply {
+    type State = ();
+    type Action = Value;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "reply".into(),
+            hosts: vec!["app".into()],
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", NullHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Value>> {
+        Vec::new()
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: Value) -> Result<(), Failure> {
+        w.send("app", action);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, ()>, _sent: &Sent, _reply: Value) -> Result<(), Failure> {
+        w.collect("bad");
+        Ok(())
+    }
+}
+
+#[test]
+fn check_labels_come_back_on_open_and_check_replies() {
+    let input = script(&[
+        (1, open_req(1, "collect", None)),
+        (2, check(T0, Vec::new())),
+        (3, act(T0, Value::Null)),
+        (4, check(T0, Vec::new())),
+        (5, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(CollectTest)], input));
+    let described = result(
+        &decode_all(&serve_with(
+            vec![Box::new(CollectTest)],
+            script(&[(1, Request::Describe)]),
+        ))[0],
+    );
+    assert_eq!(
+        described["tests"][0]["cover"],
+        json!([{ "label": "boot", "minPercent": 50.0 }])
+    );
+    // The open reply carries the boot check's labels, deduplicated.
+    assert_eq!(replies[0].labels.len(), 2);
+    assert_eq!(replies[0].labels[0].tag, "boot");
+    assert_eq!(replies[0].labels[0].category, None);
+    assert_eq!(replies[0].labels[1].tag, "p");
+    assert_eq!(replies[0].labels[1].category.as_deref(), Some("phase"));
+    assert_eq!(replies[1].labels, replies[0].labels);
+    assert_eq!(replies[3].labels.len(), 1);
+    assert_eq!(replies[3].labels[0].tag, "after-step");
+}
+
+#[test]
+fn collect_outside_check_is_a_defect_error() {
+    let input = script(&[
+        (1, open_req(1, "outside", None)),
+        (2, choices(T0)),
+        (3, act(T0, Value::Null)),
+        (4, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(CollectOutside)], input));
+    for reply in [&replies[1], &replies[2]] {
+        let err = error(reply);
+        assert_eq!(err.kind, ErrorKind::Defect);
+        assert_eq!(err.message, "collect is only available in check");
+    }
+
+    let input = script(&[
+        (1, open_req(1, "reply", None)),
+        (2, act(T0, Value::Null)),
+        (3, reply(T0)),
+        (4, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(CollectInReply)], input));
+    let err = error(&replies[2]);
+    assert_eq!(err.kind, ErrorKind::Defect);
+    assert_eq!(err.message, "collect is only available in check");
+}
+
+#[test]
+fn invalid_cover_is_rejected_at_declaration() {
+    struct BadCover;
+    impl Test for BadCover {
+        type State = ();
+        type Action = Value;
+        fn info(&self) -> TestInfo {
+            TestInfo {
+                id: "bad-cover".into(),
+                hosts: vec!["app".into()],
+                cover: Some(vec![
+                    tear_host::CoverRequirement {
+                        label: "x".into(),
+                        min_percent: 1.0,
+                    },
+                    tear_host::CoverRequirement {
+                        label: "x".into(),
+                        min_percent: 2.0,
+                    },
+                ]),
+                ..TestInfo::default()
+            }
+        }
+        fn hosts(&self) -> Hosts {
+            Hosts::new().host("app", NullHost)
+        }
+        fn state(&self) {}
+        fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Value>> {
+            Vec::new()
+        }
+        fn act(&self, _w: &mut World<'_, ()>, _action: Value) -> Result<(), Failure> {
+            Ok(())
+        }
+    }
+    let mut out = Vec::new();
+    let err = serve_tests_on(vec![Box::new(BadCover)], Cursor::new(Vec::new()), &mut out)
+        .expect_err("invalid cover fails to serve");
+    assert!(err.to_string().contains("cover label"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// A host whose App is !Send (holds an Rc) still serves on the serving thread
+// ---------------------------------------------------------------------------
+
+struct NonSendApp {
+    count: Rc<Cell<u64>>,
+}
+
+struct NonSendHost;
+
+impl Host for NonSendHost {
+    type App = NonSendApp;
+    type Action = u64;
+    type Reply = u64;
+    type Snap = Value;
+
+    fn open(&self, _ctx: &HostCtx) -> Result<NonSendApp, Failure> {
+        Ok(NonSendApp {
+            count: Rc::new(Cell::new(0)),
+        })
+    }
+
+    fn act(&self, app: &mut NonSendApp, add: u64, _ctx: &HostCtx) -> Result<u64, Failure> {
+        app.count.set(app.count.get() + add);
+        Ok(app.count.get())
+    }
+
+    fn observe(&self, app: &NonSendApp, _ctx: &HostCtx) -> Option<Value> {
+        Some(json!({ "count": app.count.get() }))
+    }
+
+    fn close(&self, app: NonSendApp, _ctx: &HostCtx) {
+        assert_eq!(app.count.get(), 5, "close sees the app it opened");
+    }
+}
+
+struct NonSendTest;
+
+impl Test for NonSendTest {
+    type State = u64;
+    type Action = u64;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "nonsend".into(),
+            description: Some("an app that is not Send".into()),
+            max_steps: Some(4),
+            bug: None,
+            services: None,
+            hosts: vec!["nonsend".into()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+            cover: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("nonsend", NonSendHost)
+    }
+
+    fn state(&self) -> u64 {
+        0
+    }
+
+    fn choices(&self, _w: &World<'_, u64>) -> Vec<Choice<u64>> {
+        Vec::new()
+    }
+
+    fn act(&self, w: &mut World<'_, u64>, add: u64) -> Result<(), Failure> {
+        *w.state += add;
+        w.send("nonsend", add);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, u64>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let reply: u64 = serde_json::from_value(reply).unwrap();
+        if reply != *w.state {
+            return Err(Failure::mismatch("count", *w.state, reply));
+        }
+        w.emit("reply", json!({ "host": sent.host, "count": reply }));
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, u64>) -> Result<(), Failure> {
+        let app = w.app::<NonSendApp>("nonsend");
+        if app.count.get() != *w.state {
+            return Err(Failure::mismatch("count", *w.state, app.count.get()));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_host_whose_app_is_not_send_serves_end_to_end() {
+    let input = script(&[
+        (1, open_req(3, "nonsend", None)),
+        (2, act(T0, json!(2))),
+        (3, reply(T0)),
+        (4, settle(T0)),
+        (5, check(T0, Vec::new())),
+        (6, act(T0 + 1, json!(3))),
+        (7, reply(T0 + 1)),
+        (8, settle(T0 + 1)),
+        (9, check(T0 + 1, Vec::new())),
+        (10, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(NonSendTest)], input));
+    assert_eq!(replies.len(), 10);
+
+    // open observes the app at 0 and checks.
+    assert!(matches!(replies[0].outcome, ReplyOutcome::Plain));
+    // act replies with the count the !Send app holds.
+    assert_eq!(result(&replies[1]), json!(2));
+    assert!(matches!(replies[2].outcome, ReplyOutcome::Plain));
+    // settle observes the count.
+    assert_eq!(result(&replies[3]), json!({ "count": 2 }));
+    assert!(matches!(replies[4].outcome, ReplyOutcome::Plain));
+    // The second act and its observation carry the updated count.
+    assert_eq!(result(&replies[5]), json!(5));
+    assert_eq!(result(&replies[7]), json!({ "count": 5 }));
+    assert!(matches!(replies[8].outcome, ReplyOutcome::Plain));
+    // close hands the app back on the serving thread (its close hook asserts 5).
+    assert!(matches!(replies[9].outcome, ReplyOutcome::Plain));
 }
