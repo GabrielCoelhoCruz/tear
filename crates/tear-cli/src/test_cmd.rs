@@ -2,7 +2,7 @@
 //! or a host command) is listed once, then its tests run in parallel up to `--jobs`.
 
 use super::rust_host::CrateHost;
-use super::system_cmd::{data_dir, SystemFile, SystemMode, SystemOpts};
+use super::system_cmd::{data_dir, max_steps_flag, SystemFile, SystemMode, SystemOpts};
 use super::test_format as fmt;
 use super::test_targets::{self, Target};
 use super::ts_worker::TsFileWorker;
@@ -302,7 +302,8 @@ impl Opts {
                     seen_seeds = true;
                 }
                 "--max-steps" => {
-                    o.max_steps = number(&value(args, &mut i, &flag, inline)?, &flag)? as usize;
+                    o.max_steps =
+                        max_steps_flag(number(&value(args, &mut i, &flag, inline)?, &flag)?)?;
                 }
                 "--weight" => {
                     let raw = value(args, &mut i, &flag, inline)?;
@@ -1356,6 +1357,20 @@ mod tests {
         let (o, _) = Opts::parse(&s(&["--concurrency", "0"])).unwrap();
         assert_eq!(o.rounds, 1, "0 and 1 both mean no rounds");
         assert_eq!(o.flags, ["--concurrency", "0"]);
+    }
+
+    #[test]
+    fn max_steps_is_refused_above_the_replay_token_limit() {
+        let (o, _) = Opts::parse(&s(&["--max-steps", "16384"])).unwrap();
+        assert_eq!(o.max_steps, 16384, "the token limit itself is accepted");
+        for args in [&["--max-steps", "16385"][..], &["--max-steps=16385"][..]] {
+            let e = Opts::parse(&s(args)).unwrap_err();
+            assert_eq!(
+                e.message,
+                "--max-steps takes at most 16384 (the most steps a replay token holds), got 16385",
+                "{args:?}"
+            );
+        }
     }
 
     #[test]

@@ -1575,6 +1575,52 @@ fn usage_errors_name_the_flag_and_the_command() {
     assert!(said(&both).contains("--plant-bug"), "{}", said(&both));
 }
 
+/// A replay token holds at most 16384 steps, so a longer --max-steps used to run a whole trial
+/// and then panic encoding its token, printing no report even with --json. It is now refused
+/// before any trial runs, like any other bad flag; the limit itself is still accepted.
+#[test]
+fn a_max_steps_above_the_replay_token_limit_is_a_usage_error_not_a_panic() {
+    let project = Project::new();
+    project.install("counter.tear.ts", fixtures::COUNTER);
+    let refused =
+        "error: --max-steps takes at most 16384 (the most steps a replay token holds), got 16385";
+
+    let out = project.tear(&[
+        "test",
+        "counter.tear.ts",
+        "--runs",
+        "1",
+        "--max-steps",
+        "16385",
+    ]);
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(out.stdout.is_empty(), "a usage error, not a report: {text}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(refused),
+        "{text}"
+    );
+    assert!(!text.contains("panicked"), "{text}");
+
+    let human = project.tear_human(&["test", "counter.tear.ts", "--max-steps=16385"]);
+    assert_eq!(human.status.code(), Some(3), "{}", said(&human));
+    assert!(said(&human).contains(refused), "{}", said(&human));
+
+    // The limit itself still parses and runs (a zero time budget keeps the run short).
+    let rep = json(
+        &project.tear(&[
+            "test",
+            "counter.tear.ts",
+            "--max-steps",
+            "16384",
+            "--time",
+            "0s",
+        ]),
+        2,
+    );
+    assert_eq!(rep["verdict"], "unknown", "{rep}");
+}
+
 /// --record for a single-host test: the recording trial's host gets <DIR>/host as its
 /// recordDir, its frame series is collected into the manifest after the host exits, and the
 /// steps are stamped with the frames' clock (the first frame is the epoch). Only the recording
