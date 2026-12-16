@@ -2073,3 +2073,163 @@ fn open_without_a_test_is_refused_when_the_host_serves_several() {
         err.message
     );
 }
+
+// ---------------------------------------------------------------------------
+// An app float that is -0.0 goes on the wire as 0, as the TypeScript and Swift hosts send it
+// ---------------------------------------------------------------------------
+
+/// A thermostat that shows its reading rounded. It opens at a reading of 0, shown as
+/// `(0.0 - 0.4).round()`, which is -0.0 in IEEE-754, so ordinary math puts negative zero in its
+/// snapshot, its replies and the test's state. With the `stuck` bug it acknowledges each change
+/// by replying with it, but never applies it.
+struct LevelHost;
+
+#[derive(Serialize)]
+struct LevelSnap {
+    level: f64,
+}
+
+fn rounded_level(reading: f64) -> f64 {
+    (reading - 0.4).round()
+}
+
+impl Host for LevelHost {
+    type App = f64;
+    type Action = f64;
+    type Reply = f64;
+    type Snap = LevelSnap;
+
+    fn open(&self, _ctx: &HostCtx) -> Result<f64, Failure> {
+        Ok(rounded_level(0.0))
+    }
+
+    fn act(&self, level: &mut f64, delta: f64, ctx: &HostCtx) -> Result<f64, Failure> {
+        if ctx.bug.as_deref() == Some("stuck") {
+            return Ok(delta);
+        }
+        *level = (*level + delta).round();
+        Ok(*level)
+    }
+
+    fn observe(&self, level: &f64, _ctx: &HostCtx) -> Option<LevelSnap> {
+        Some(LevelSnap { level: *level })
+    }
+}
+
+/// The test's state is the level it expects: 0 at first, then worked out the same way as the app.
+struct LevelTest;
+
+impl Test for LevelTest {
+    type State = f64;
+    type Action = f64;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "level".into(),
+            bug: Some("stuck".into()),
+            hosts: vec!["app".into()],
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", LevelHost)
+    }
+
+    fn state(&self) -> f64 {
+        0.0
+    }
+
+    fn choices(&self, _w: &World<'_, f64>) -> Vec<Choice<f64>> {
+        vec![Choice::exact(-0.4), Choice::exact(-1.4), Choice::exact(1.4)]
+    }
+
+    fn act(&self, w: &mut World<'_, f64>, delta: f64) -> Result<(), Failure> {
+        *w.state = (*w.state + delta).round();
+        w.emit("expect", json!({ "level": *w.state }));
+        w.send("app", delta);
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, f64>) -> Result<(), Failure> {
+        expect_eq!("level", *w.app::<f64>("app"), *w.state);
+        Ok(())
+    }
+}
+
+fn raw_state(reply: &Reply) -> Option<&str> {
+    reply.state.as_deref().map(serde_json::value::RawValue::get)
+}
+
+#[test]
+fn a_negative_zero_app_float_is_sent_as_zero_and_other_floats_keep_their_sign() {
+    assert!(
+        rounded_level(0.0).is_sign_negative() && rounded_level(0.0) == 0.0,
+        "the fixture must make negative zero"
+    );
+    let input = script(&[
+        (1, open_req(1, "level", None)),
+        (2, settle(T0)),
+        (3, act(T0, json!(-0.4))),
+        (4, settle(T0)),
+        (5, check(T0, Vec::new())),
+        (6, act(T0, json!(-1.4))),
+        (7, settle(T0)),
+        (8, check(T0, Vec::new())),
+        (9, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(LevelTest)], input));
+    assert_eq!(replies.len(), 9);
+
+    // The app opens at -0.0, so the snapshot at settle sends 0.
+    assert_eq!(result(&replies[1]), json!({ "level": 0.0 }));
+
+    // An act that keeps it at -0.0 replies 0, and its event and state carry 0 too.
+    assert_eq!(result(&replies[2]), json!(0.0));
+    assert_eq!(
+        replies[2].events[0].data.as_deref().map(|v| v.get()),
+        Some(r#"{"level":0.0}"#)
+    );
+    assert_eq!(raw_state(&replies[2]), Some("0.0"));
+    assert_eq!(result(&replies[3]), json!({ "level": 0.0 }));
+    assert!(
+        matches!(replies[4].outcome, ReplyOutcome::Plain),
+        "{:?}",
+        replies[4].outcome
+    );
+
+    // Only zero loses its sign: -1.0 stays -1.0 in the reply, the state and the snapshot.
+    assert_eq!(result(&replies[5]), json!(-1.0));
+    assert_eq!(raw_state(&replies[5]), Some("-1.0"));
+    assert_eq!(result(&replies[6]), json!({ "level": -1.0 }));
+    assert!(
+        matches!(replies[7].outcome, ReplyOutcome::Plain),
+        "{:?}",
+        replies[7].outcome
+    );
+}
+
+#[test]
+fn a_failing_assertion_that_observes_negative_zero_reaches_tear_as_an_assertion() {
+    let input = script(&[
+        (1, open_req(1, "level", Some("stuck"))),
+        (2, act(T0, json!(1.4))),
+        (3, check(T0, Vec::new())),
+        (4, settle(T0)),
+        (5, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(LevelTest)], input));
+
+    // The stuck app still shows -0.0 where the test expects 1.0. Nothing before the check holds
+    // negative zero, so this assertion is the first -0.0 the host sends.
+    let err = error(&replies[2]);
+    assert_eq!(err.kind, ErrorKind::Assert, "{}", err.message);
+    let wire = err.failure.as_ref().unwrap();
+    assert_eq!(wire.name.as_deref(), Some("level"));
+    assert_eq!(wire.expected.as_deref().map(|v| v.get()), Some("1.0"));
+    assert_eq!(wire.observed.as_deref().map(|v| v.get()), Some("0.0"));
+
+    // The host keeps serving after the failure.
+    assert_eq!(replies.len(), 5);
+    assert_eq!(result(&replies[3]), json!({ "level": 0.0 }));
+}
