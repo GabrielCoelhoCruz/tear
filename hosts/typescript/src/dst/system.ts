@@ -1534,7 +1534,9 @@ class SystemSessionImpl implements DstSystemSession {
       },
       send: async (method, reqPath, chunk, opts) => {
         const occurrence = opts?.occurrence ?? 0;
-        const part = typeof chunk === "string" ? { kind: "send", text: chunk } : { kind: "send", bytes: Buffer.from(chunk).toString("base64") };
+        // The chunk is already the body (what `tear export` writes for a streamed step): sent as a
+        // wire frame, so it is never read as HTTP/1.1 bytes and de-chunked again.
+        const part = { kind: "frames", frames: [{ kind: "chunk", body: chunk }] };
         await this.runStep({ [name]: { call: this.callFor(name, method, reqPath, occurrence), part } }, opts);
       },
       end: async (method, reqPath, opts) => {
