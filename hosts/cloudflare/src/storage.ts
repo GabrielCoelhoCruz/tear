@@ -1,6 +1,6 @@
 /**
  * A Durable Object's storage: one `bun:sqlite` file per object, under the trial's `dataDir` at
- * `do/<Class>/<hash>-<name>.sqlite` ({@link storagePath}). The platform owns it, not the object:
+ * `do/<Class>/<hash>+<name>.sqlite` ({@link storagePath}). The platform owns it, not the object:
  * eviction drops the object's memory and keeps this file, its key-value pairs, its own SQL tables
  * and its alarm.
  *
@@ -115,9 +115,11 @@ export function runSql<Row = Record<string, unknown>>(db: Database, env: SqlEnv,
  */
 export function storagePath(dataDir: string, className: string, name: string): string {
   const hash = createHash("sha256").update(Buffer.from(name, "utf16le")).digest("hex").slice(0, 32);
-  const readable = name.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64);
+  const readable = name.slice(0, 64).replace(/[^A-Za-z0-9._-]/g, "_");
   // The hash goes first: a name like `CON.txt` would otherwise start a file name Windows reserves.
-  return join(dataDir, "do", className, `${hash}-${readable}.sqlite`);
+  // `+` never appears in the names older versions wrote (`encodeURIComponent(name)`), so an old
+  // file can't be taken for a new one.
+  return join(dataDir, "do", className, `${hash}+${readable}.sqlite`);
 }
 
 /** The pending alarm row: its time, whether it fired and its handler hasn't finished, and its retries. */

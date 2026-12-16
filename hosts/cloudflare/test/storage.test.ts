@@ -51,10 +51,15 @@ describe("storage files", () => {
     // Distinct even after folding case, as APFS and NTFS do.
     expect(new Set(files.map((f) => f.toLowerCase())).size).toBe(names.length);
     for (const f of files) {
-      expect(f).toMatch(/^[0-9a-f]{32}-[A-Za-z0-9._-]{0,64}\.sqlite$/);
+      expect(f).toMatch(/^[0-9a-f]{32}\+[A-Za-z0-9._-]{0,64}\.sqlite$/);
       expect(Buffer.byteLength(f)).toBeLessThanOrEqual(255);
     }
     // Windows reserves CON, NUL, COM1, … even with an extension: the hash comes first.
-    for (const name of ["CON.txt", "NUL.foo", "COM1.x"]) expect(file(name)).toMatch(/^[0-9a-f]{32}-/);
+    for (const name of ["CON.txt", "NUL.foo", "COM1.x"]) expect(file(name)).toMatch(/^[0-9a-f]{32}\+/);
+    // Older versions named the file `encodeURIComponent(name).sqlite`: an object whose name is
+    // another's new file name (`<hash>-Room` was one, before `+`) still gets a file of its own.
+    const room = file("Room");
+    const legacy = room.slice(0, -".sqlite".length);
+    expect(`${encodeURIComponent(legacy)}.sqlite`).not.toBe(room);
   });
 });

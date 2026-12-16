@@ -151,6 +151,7 @@ export class Counter {
       }
       return Response.json({ n: (await this.state.storage.get("n")) ?? null, sql });
     }
+    if (path === "/id-name") return Response.json({ name: this.state.id.name ?? null });
     const n = ((await this.state.storage.get<number>("n")) ?? 0) + 1;
     await this.state.storage.put("n", n);
     return Response.json({ n });

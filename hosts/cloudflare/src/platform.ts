@@ -1278,7 +1278,8 @@ export class CloudflarePlatform implements PlatformAdapter {
       new DoId(
         className,
         store.meta("id") ?? idHexFromName(className, objectName),
-        store.meta("name") ?? undefined,
+        // The name as given: `name` went through SQLite's UTF-8 text, which folds lone surrogates.
+        store.meta("name") === null ? undefined : objectName,
         store.meta("jurisdiction") ?? undefined,
       );
     if (store.meta("object") === null) store.setMeta("object", JSON.stringify(objectName));

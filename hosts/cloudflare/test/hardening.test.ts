@@ -93,8 +93,11 @@ describe("restart", () => {
     // The same name is the same file, and the object's count goes on from where it was.
     expect(names.map((name) => rig!.platform.storageFile(`do:Counter/${name}`).path)).toEqual(paths);
     const cs = names.map((name) => rig!.send(url(name)));
+    // Each object still knows its own name (state.id.name), lone surrogate included.
+    const ids = names.map((name) => rig!.send(url(name).replace("/incr", "/id-name")));
     await rig.run();
     expect(cs.map((c) => JSON.parse(rig!.response(c)!.text))).toEqual([{ n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }, { n: 6 }]);
+    expect(ids.map((c) => JSON.parse(rig!.response(c)!.text).name)).toEqual(names);
   });
 });
 
