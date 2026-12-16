@@ -594,13 +594,20 @@ export class CloudflarePlatform implements PlatformAdapter {
     for (const b of this.wrangler.durableObjects) {
       const dir = join(root, b.className);
       if (!existsSync(dir)) continue;
-      // A file is named by a hash (storagePath); its object's name is inside it. Objects come back in
-      // the order of the file names older versions wrote, so a restart reports its nodes as before.
+      // A file is named by a hash (storagePath); its object's name is inside it (createDo). Objects
+      // come back in the order of the file names older versions wrote, so a restart reports its
+      // nodes as before.
       const legacyFile = (name: string) => `${encodeURIComponent(name)}.sqlite`;
       const objectNames = readdirSync(dir)
         .filter((file) => file.endsWith(".sqlite"))
-        .flatMap((file) => new StorageFile(join(dir, file)).sql<{ value: string }>`select value from _tear_meta where key = 'object'`)
-        .map((row) => row.value)
+        .flatMap(
+          (file) =>
+            new StorageFile(join(dir, file)).sql<{ value: string | null }>`select coalesce(
+              (select value from _tear_meta where key = 'object'),
+              (select value from _tear_meta where key = 'name'),
+              (select value from _tear_meta where key = 'id')) as value`,
+        )
+        .flatMap((row) => (row.value === null ? [] : [row.value]))
         .sort((x, y) => (legacyFile(x) < legacyFile(y) ? -1 : 1));
       for (const objectName of objectNames) {
         const node = `do:${b.className}/${objectName}`;
@@ -1282,8 +1289,11 @@ export class CloudflarePlatform implements PlatformAdapter {
         store.meta("name") ?? undefined,
         store.meta("jurisdiction") ?? undefined,
       );
-    if (store.meta("object") === null) store.setMeta("object", objectName);
     if (store.meta("id") === null) {
+      // The node's object name, for a restarted host, only where `name` or `id` doesn't already hold
+      // it (an id from idFromString that reached a named node): every write shows in the object's
+      // own `total_changes()` and `last_insert_rowid()`.
+      if (objectName !== (known.name ?? known.toString())) store.setMeta("object", objectName);
       store.setMeta("id", known.toString());
       if (known.name !== undefined) store.setMeta("name", known.name);
       if (known.jurisdiction !== undefined) store.setMeta("jurisdiction", known.jurisdiction);

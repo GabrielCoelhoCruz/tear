@@ -97,6 +97,33 @@ describe("restart", () => {
   });
 });
 
+describe("object metadata", () => {
+  test("a new object's own SQL sees only the platform's two writes for its id and name", async () => {
+    rig = new Rig(fixtureHost());
+    await rig.open();
+    const c = rig.send("/probe/fresh/sql-changes", "GET");
+    await rig.run();
+    expect(JSON.parse(rig.response(c)!.text)).toEqual({ n: 2, id: 2 });
+  });
+
+  test("an object first reached through idFromString keeps its name across a restart", async () => {
+    rig = new Rig(fixtureHost());
+    await rig.open();
+    rig.send("/counter/hexed/incr?by-hex");
+    await rig.run();
+    expect(rig.nodes).toEqual(["do:Counter/hexed"]);
+    const dataDir = rig.dataDir;
+    await rig.close();
+
+    rig = new Rig(fixtureHost());
+    const reopened = await rig.open(1n, dataDir, true);
+    expect(reopened.nodes.map((n) => n.name)).toEqual(["do:Counter/hexed"]);
+    const c = rig.send("/counter/hexed/incr");
+    await rig.run();
+    expect(JSON.parse(rig.response(c)!.text)).toEqual({ n: 2 });
+  });
+});
+
 describe("alarm retries", () => {
   test("a throwing alarm() fires again after 2 s, 4 s, …, told it's a retry", async () => {
     log.length = 0;
