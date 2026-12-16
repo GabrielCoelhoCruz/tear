@@ -2,8 +2,8 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DoStore, StorageFile, detLibPath } from "../src/index.ts";
+import { basename, join } from "node:path";
+import { DoStore, StorageFile, detLibPath, storagePath } from "../src/index.ts";
 
 describe("storage files", () => {
   test("reopening a file (a restarted host) re-arms an alarm that fired but never finished", () => {
@@ -41,5 +41,20 @@ describe("storage files", () => {
     expect([...store.list({ prefix: "é🎉" }).keys()]).toEqual([]);
     expect([...new StorageFile(path).list({ prefix: "🎉:" }).keys()]).toEqual(["🎉:a", "🎉:b"]);
     store.close();
+  });
+
+  test("storagePath: one file per name, the same on every call, that any file system can hold", () => {
+    const file = (name: string) => basename(storagePath("/data", "Counter", name));
+    expect(file("Room")).toBe(file("Room"));
+    const names = ["Room", "room", "a b", "a_b", "é", "e\u0301", "\ud800", "\ud801", "\ufffd", "", "..", "房".repeat(20), "x".repeat(100_000)];
+    const files = names.map(file);
+    // Distinct even after folding case, as APFS and NTFS do.
+    expect(new Set(files.map((f) => f.toLowerCase())).size).toBe(names.length);
+    for (const f of files) {
+      expect(f).toMatch(/^[0-9a-f]{32}-[A-Za-z0-9._-]{0,64}\.sqlite$/);
+      expect(Buffer.byteLength(f)).toBeLessThanOrEqual(255);
+    }
+    // Windows reserves CON, NUL, COM1, … even with an extension: the hash comes first.
+    for (const name of ["CON.txt", "NUL.foo", "COM1.x"]) expect(file(name)).toMatch(/^[0-9a-f]{32}-/);
   });
 });

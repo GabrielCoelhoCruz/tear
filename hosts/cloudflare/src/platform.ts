@@ -594,11 +594,12 @@ export class CloudflarePlatform implements PlatformAdapter {
     for (const b of this.wrangler.durableObjects) {
       const dir = join(root, b.className);
       if (!existsSync(dir)) continue;
-      // A file is named by a hash (storagePath); its object's name is inside it. Objects come back in name order.
+      // A file is named by a hash (storagePath); its object's name is inside it, as JSON so a lone
+      // surrogate survives SQLite's UTF-8. Objects come back in name order.
       const objectNames = readdirSync(dir)
         .filter((file) => file.endsWith(".sqlite"))
-        .map((file) => new StorageFile(join(dir, file)).meta("object"))
-        .filter((name) => name !== null)
+        .flatMap((file) => new StorageFile(join(dir, file)).sql<{ value: string }>`select value from _tear_meta where key = 'object'`)
+        .map((row) => JSON.parse(row.value) as string)
         .sort();
       for (const objectName of objectNames) {
         const node = `do:${b.className}/${objectName}`;
@@ -1280,7 +1281,7 @@ export class CloudflarePlatform implements PlatformAdapter {
         store.meta("name") ?? undefined,
         store.meta("jurisdiction") ?? undefined,
       );
-    if (store.meta("object") === null) store.setMeta("object", objectName);
+    if (store.meta("object") === null) store.setMeta("object", JSON.stringify(objectName));
     if (store.meta("id") === null) {
       store.setMeta("id", known.toString());
       if (known.name !== undefined) store.setMeta("name", known.name);

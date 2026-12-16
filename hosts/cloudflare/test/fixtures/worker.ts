@@ -95,7 +95,9 @@ export default {
     if (binding === "unique") return Response.json({ a: env.COUNTER.newUniqueId().toString(), b: env.COUNTER.newUniqueId().toString() });
     const ns = binding === "counter" ? env.COUNTER : binding === "probe" ? env.PROBE : binding === "efx" ? env.EFX : binding === "echo" ? env.LIVE : null;
     if (ns === null || name === undefined) return new Response("no such binding", { status: 404 });
-    const stub = ns.get(ns.idFromName(name));
+    // `?json-name=` carries a name a URL path can't, such as a lone surrogate.
+    const jsonName = url.searchParams.get("json-name");
+    const stub = ns.get(ns.idFromName(jsonName === null ? name : (JSON.parse(jsonName) as string)));
     const body = req.method === "GET" ? undefined : await req.text();
     return stub.fetch(`http://do.internal/${rest.join("/")}${url.search}`, { method: req.method, body });
   },

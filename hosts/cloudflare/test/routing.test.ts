@@ -3,6 +3,7 @@
  * `worker` to `do:<Class>/<name>`, and the node is reported (once) when its stub is first made.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { basename } from "node:path";
 import { Rig, fixtureHost } from "./helpers.ts";
 
 let rig: Rig | null = null;
@@ -40,7 +41,7 @@ describe("routing", () => {
     expect(rig.response(c3)!.text).toBe('{"n":1}');
     expect(rig.nodes).toEqual(["do:Counter/a", "do:Counter/b"]);
     expect(rig.platform.storageFile("do:Counter/a").get("n")).toBe(2);
-    expect(rig.platform.storageFile("do:Counter/a").path.replace(/\\/g, "/")).toMatch(/\/do\/Counter\/a-[0-9a-f]{32}\.sqlite$/);
+    expect(rig.platform.storageFile("do:Counter/a").path.replace(/\\/g, "/")).toMatch(/\/do\/Counter\/[0-9a-f]{32}-a\.sqlite$/);
   });
 
   test("names that differ only in case are two objects with storage of their own", async () => {
@@ -56,6 +57,9 @@ describe("routing", () => {
     expect(rig.response(lower)!.text).toBe('{"n":1}');
     expect(rig.platform.storageFile("do:Counter/Room").get("n")).toBe(1);
     expect(rig.platform.storageFile("do:Counter/room").get("n")).toBe(1);
+    // Two files on any file system, case-sensitive or not.
+    const [a, b] = ["Room", "room"].map((n) => basename(rig!.platform.storageFile(`do:Counter/${n}`).path).toLowerCase());
+    expect(a).not.toBe(b);
   });
 
   test("a long name is an object like any other", async () => {
@@ -65,6 +69,8 @@ describe("routing", () => {
     const c = rig.send(`/counter/${encodeURIComponent("房".repeat(20))}/incr`);
     await rig.run();
     expect(rig.response(c)!.text).toBe('{"n":1}');
+    const file = basename(rig.platform.storageFile(`do:Counter/${encodeURIComponent("房".repeat(20))}`).path);
+    expect(Buffer.byteLength(file)).toBeLessThanOrEqual(255);
   });
 
   test("vars and extra env reach the Worker; newUniqueId is seeded by the trial", async () => {

@@ -70,14 +70,16 @@ describe("restart", () => {
     expect(JSON.parse(rig.response(c)!.text)).toEqual({ n: 2 });
   });
 
-  test("a restarted host finds objects whose names differ only in case, or are long, each with its own storage", async () => {
-    // The Worker passes the path segment as is: the long name is 180 percent-encoded characters.
+  test("a restarted host finds objects whose names differ only in case, are long or hold a lone surrogate, each with its own storage", async () => {
+    // The long name is 180 percent-encoded characters. The last two are a lone surrogate and its
+    // neighbour, which SQLite's UTF-8 text would fold into one.
     const long = encodeURIComponent("房".repeat(20));
-    const names = ["Room", "room", long];
+    const names = ["Room", "room", long, "\ud800", "\ud801"];
+    const url = (name: string) => `/counter/x/incr?json-name=${encodeURIComponent(JSON.stringify(name))}`;
     rig = new Rig(fixtureHost());
     await rig.open();
     for (const [i, name] of names.entries()) {
-      for (let n = 0; n <= i; n++) rig.send(`/counter/${name}/incr`);
+      for (let n = 0; n <= i; n++) rig.send(url(name));
     }
     await rig.run();
     const paths = names.map((name) => rig!.platform.storageFile(`do:Counter/${name}`).path);
@@ -86,12 +88,13 @@ describe("restart", () => {
 
     rig = new Rig(fixtureHost());
     const reopened = await rig.open(1n, dataDir, true);
-    expect(reopened.nodes.map((n) => n.name).sort()).toEqual(names.map((name) => `do:Counter/${name}`).sort());
+    // In name order (UTF-16 code units).
+    expect(reopened.nodes.map((n) => n.name)).toEqual([long, "Room", "room", "\ud800", "\ud801"].map((name) => `do:Counter/${name}`));
     // The same name is the same file, and the object's count goes on from where it was.
     expect(names.map((name) => rig!.platform.storageFile(`do:Counter/${name}`).path)).toEqual(paths);
-    const cs = names.map((name) => rig!.send(`/counter/${name}/incr`));
+    const cs = names.map((name) => rig!.send(url(name)));
     await rig.run();
-    expect(cs.map((c) => JSON.parse(rig!.response(c)!.text))).toEqual([{ n: 2 }, { n: 3 }, { n: 4 }]);
+    expect(cs.map((c) => JSON.parse(rig!.response(c)!.text))).toEqual([{ n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }, { n: 6 }]);
   });
 });
 
