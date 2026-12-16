@@ -472,7 +472,12 @@ function dechunk(buf: Buffer): { data: Buffer; rest: Buffer; ended: boolean } {
   let pos = 0;
   let ended = false;
   for (let eol = buf.indexOf("\r\n", pos); eol !== -1; eol = buf.indexOf("\r\n", pos)) {
-    const sizeText = buf.subarray(pos, eol).toString("utf8");
+    let sizeText: string;
+    try {
+      sizeText = new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(pos, eol));
+    } catch {
+      throw new Error("bad chunk size");
+    }
     const hex = sizeText.split(";")[0]!.trim();
     // As Rust's `usize::from_str_radix`: hex digits, with an optional leading `+`.
     const size = /^\+?[0-9a-fA-F]+$/.test(hex) ? Number.parseInt(hex, 16) : Number.NaN;
@@ -1180,7 +1185,10 @@ export class ReplaySwitch {
       c.open = false;
       if (c.serviceConn !== null) {
         for (const req of this.openServiceReqs) {
-          if (req.serviceConn === c.serviceConn) req.open = false;
+          if (req.serviceConn === c.serviceConn) {
+            req.open = false;
+            this.framing.delete(req.id);
+          }
         }
       }
       this.dropQueued((q) => !(q.msg.conn === c.name && q.generation === gen));

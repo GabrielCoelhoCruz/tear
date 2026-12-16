@@ -699,6 +699,25 @@ describe("ReplaySwitch replays a fake service's reply parts as tear test deliver
     sw.replyService("llm", "llm#1", reply.sseHead());
     expect(() => sw.replyService("llm", "llm#1", { kind: "send", text: "zz\r\nabc\r\n" })).toThrow(/llm#1.*chunk size/);
   });
+
+  test("a chunk size line that isn't UTF-8 is refused, even when the bad byte is in its extension", () => {
+    const sw = openCall();
+    sw.replyService("llm", "llm#1", reply.sseHead());
+    const bytes = Buffer.from([0x31, 0x3b, 0xff, 0x0d, 0x0a, 0x61, 0x0d, 0x0a]).toString("base64"); // "1;\xff\r\na\r\n"
+    expect(() => sw.replyService("llm", "llm#1", { kind: "send", bytes })).toThrow(/llm#1.*chunk size/);
+    expect(appReceives(sw)).toEqual([{ kind: "response", status: 200, body: undefined, stream: true }]);
+  });
+
+  test("cutting the link drops a streamed call's buffered chunk framing", () => {
+    const sw = openCall();
+    const framing = (sw as unknown as { framing: Map<string, unknown> }).framing;
+    sw.replyService("llm", "llm#1", reply.sseHead());
+    sw.replyService("llm", "llm#1", { kind: "send", text: "3\r\na" });
+    expect(framing.size).toBe(1);
+    sw.cut("server");
+    expect(sw.openCalls()).toEqual([]);
+    expect(framing.size).toBe(0);
+  });
 });
 
 describe("component-cache validator", () => {
