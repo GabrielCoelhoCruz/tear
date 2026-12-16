@@ -97,12 +97,15 @@ impl SystemHosts {
     /// `shared`). Nothing starts until the first `open`.
     ///
     /// # Panics
-    /// If a host's directory would be the shared one (a host named `shared`).
+    /// If two hosts would share a directory: a host's directory would be the shared one (a host
+    /// named `shared`), or two hosts' directory names are the same ([`host_dir_name`]) or differ
+    /// only in case, one directory on a case-insensitive file system.
     pub fn new<'n>(
         specs: Vec<SystemHostSpec>,
         names: impl IntoIterator<Item = &'n str>,
         data_root: &Path,
     ) -> Self {
+        refuse_shared_host_dirs(specs.iter().map(|s| s.name.as_str()));
         let data_root_str = data_root.to_string_lossy().into_owned();
         let shared_dir = data_root.join(SHARED_DIR);
         let shared_dir_str = shared_dir.to_string_lossy().into_owned();
@@ -110,11 +113,6 @@ impl SystemHosts {
             .into_iter()
             .map(|s| {
                 let dir_name = host_dir_name(&s.name);
-                assert!(
-                    dir_name != SHARED_DIR,
-                    "host {:?}: the name is taken: every host's sharedDir is <trial>/{SHARED_DIR}",
-                    s.name
-                );
                 let data_dir = data_root.join(&dir_name);
                 let command = s
                     .command
@@ -834,6 +832,41 @@ pub fn host_dir_name(name: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Panics when two of the hosts `names` would keep their files in one directory: a host's
+/// directory is [`host_dir_name`] (in the data root and in the recording root), compared without
+/// case because macOS and Windows file systems ignore it, and none may be the shared directory.
+fn refuse_shared_host_dirs<'n>(names: impl IntoIterator<Item = &'n str>) {
+    const CASE: &str = "on a case-insensitive file system (macOS, Windows)";
+    let mut taken: HashMap<String, &str> = HashMap::new();
+    for name in names {
+        let dir = host_dir_name(name);
+        let folded = dir.to_ascii_lowercase();
+        assert!(
+            folded != SHARED_DIR,
+            "host {name:?}: the name is taken: every host's sharedDir is <trial>/{SHARED_DIR}{}",
+            if dir == SHARED_DIR {
+                String::new()
+            } else {
+                format!(", one directory with <trial>/{dir} {CASE}")
+            }
+        );
+        if let Some(other) = taken.insert(folded, name) {
+            let other_dir = host_dir_name(other);
+            if other_dir == dir {
+                panic!(
+                    "hosts {other:?} and {name:?} would share the directory <trial>/{dir}: a \
+                     host's directory is its name with every character but ASCII letters, \
+                     digits, '-' and '_' replaced by '_'; rename one"
+                );
+            }
+            panic!(
+                "hosts {other:?} and {name:?} would share a directory: <trial>/{other_dir} and \
+                 <trial>/{dir} are one directory {CASE}; rename one"
+            );
+        }
+    }
 }
 
 /// Deterministic sorted digest of directories, regular files, and symlinks inside a directory

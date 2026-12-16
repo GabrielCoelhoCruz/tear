@@ -286,6 +286,41 @@ function linksOf(what: string, links: unknown): Links {
 
 const RESERVED = new Set(["env", "shared"]);
 
+/**
+ * Throws when two process hosts would keep their files in one directory. A host's `dataDir` and
+ * `recordDir` are `<trial>/<name>` with every character but ASCII letters, digits, `-` and `_`
+ * replaced by `_` (tear's `host_dir_name`), compared without case because macOS and Windows file
+ * systems ignore it; none may be the hosts' `sharedDir`, `<trial>/shared`.
+ */
+function refuseSharedHostDirs(what: string, names: readonly string[]): void {
+  const caseFs = "on a case-insensitive file system (macOS, Windows)";
+  const dirOf = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, "_");
+  const taken = new Map<string, string>();
+  for (const name of names) {
+    const dir = dirOf(name);
+    const folded = dir.toLowerCase();
+    if (folded === "shared") {
+      throw new Error(
+        `${what}: host ${JSON.stringify(name)}: the name is taken: every host's sharedDir is <trial>/shared, ` +
+          `one directory with <trial>/${dir} ${caseFs}`,
+      );
+    }
+    const other = taken.get(folded);
+    if (other !== undefined) {
+      const otherDir = dirOf(other);
+      const pair = `hosts ${JSON.stringify(other)} and ${JSON.stringify(name)}`;
+      throw new Error(
+        otherDir === dir
+          ? `${what}: ${pair} would share the directory <trial>/${dir}: a host's directory is its name ` +
+              `with every character but ASCII letters, digits, '-' and '_' replaced by '_'; rename one`
+          : `${what}: ${pair} would share a directory: <trial>/${otherDir} and <trial>/${dir} are one directory ` +
+              `${caseFs}; rename one`,
+      );
+    }
+    taken.set(folded, name);
+  }
+}
+
 /** Declares a test. Export it as the default export of a `*.tear.ts` (or `*.tear.tsx`) file. */
 /* @__NO_SIDE_EFFECTS__ */
 export function test<
@@ -343,6 +378,7 @@ export function test<
     throw new Error(`${what}: hosts mix local and process hosts; a test's hosts are all local or all process`);
   }
   const allLocal = local === names.length;
+  if (!allLocal) refuseSharedHostDirs(what, names);
 
   const services = spec.services === undefined ? undefined : [...spec.services];
   for (const s of services ?? []) {
