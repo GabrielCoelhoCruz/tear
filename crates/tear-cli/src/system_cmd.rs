@@ -910,17 +910,7 @@ fn system_verdict(mode: &SystemMode, report: &Value, same: bool) -> Verdict {
 /// A declaration as `@tear/mbt/cli describe` wrote it, its hosts' names checked.
 fn decode_declaration(v: Value) -> Result<Declaration, String> {
     let decl: Declaration = serde_json::from_value(v).map_err(|e| e.to_string())?;
-    if let Some(h) = decl
-        .hosts
-        .iter()
-        .find(|h| h.name == tear_run::system::SHARED_DIR)
-    {
-        return Err(format!(
-            "host {:?}: the name is taken: every host's sharedDir is <trial>/{}",
-            h.name,
-            tear_run::system::SHARED_DIR
-        ));
-    }
+    tear_run::system::check_host_dirs(decl.hosts.iter().map(|h| h.name.as_str()))?;
     if let Some(h) = decl.hosts.iter().find(|h| h.max_trials == Some(0)) {
         return Err(format!(
             "host {:?}: maxTrials must be a whole number >= 1, got 0",
@@ -2578,6 +2568,39 @@ mod tests {
             e,
             "host \"shared\": the name is taken: every host's sharedDir is <trial>/shared"
         );
+    }
+
+    /// The declaration tear reads, whatever `@tear/mbt` wrote it, is refused as an error (not a
+    /// panic in `SystemHosts::new`) when two hosts would keep their files in one directory.
+    #[test]
+    fn hosts_that_would_share_a_directory_are_a_bad_declaration() {
+        let hosts = |a: &str, b: &str| {
+            decl(vec![
+                json!({ "name": a, "nodes": [a] }),
+                json!({ "name": b, "nodes": [b] }),
+            ])
+        };
+        assert_eq!(
+            hosts("api.v1", "api_v1").unwrap_err(),
+            "hosts \"api.v1\" and \"api_v1\" would share the directory <trial>/api_v1: a host's \
+             directory is its name with every character but ASCII letters, digits, '-' and '_' \
+             replaced by '_'; rename one"
+        );
+        assert!(
+            hosts("Api", "api")
+                .unwrap_err()
+                .contains("case-insensitive"),
+            "Api and api"
+        );
+        assert!(
+            hosts("", "a")
+                .unwrap_err()
+                .starts_with("host \"\": a host needs a name"),
+            "an empty name"
+        );
+        for (a, b) in [("alpha", "beta"), ("a", "a_b"), ("a-b", "a_b")] {
+            assert!(hosts(a, b).is_ok(), "{a:?} and {b:?} were refused");
+        }
     }
 
     #[test]
