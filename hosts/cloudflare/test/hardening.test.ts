@@ -69,6 +69,30 @@ describe("restart", () => {
     await rig.run();
     expect(JSON.parse(rig.response(c)!.text)).toEqual({ n: 2 });
   });
+
+  test("a restarted host finds objects whose names differ only in case, or are long, each with its own storage", async () => {
+    // The Worker passes the path segment as is: the long name is 180 percent-encoded characters.
+    const long = encodeURIComponent("房".repeat(20));
+    const names = ["Room", "room", long];
+    rig = new Rig(fixtureHost());
+    await rig.open();
+    for (const [i, name] of names.entries()) {
+      for (let n = 0; n <= i; n++) rig.send(`/counter/${name}/incr`);
+    }
+    await rig.run();
+    const paths = names.map((name) => rig!.platform.storageFile(`do:Counter/${name}`).path);
+    const dataDir = rig.dataDir;
+    await rig.close();
+
+    rig = new Rig(fixtureHost());
+    const reopened = await rig.open(1n, dataDir, true);
+    expect(reopened.nodes.map((n) => n.name).sort()).toEqual(names.map((name) => `do:Counter/${name}`).sort());
+    // The same name is the same file, and the object's count goes on from where it was.
+    expect(names.map((name) => rig!.platform.storageFile(`do:Counter/${name}`).path)).toEqual(paths);
+    const cs = names.map((name) => rig!.send(`/counter/${name}/incr`));
+    await rig.run();
+    expect(cs.map((c) => JSON.parse(rig!.response(c)!.text))).toEqual([{ n: 2 }, { n: 3 }, { n: 4 }]);
+  });
 });
 
 describe("alarm retries", () => {

@@ -1,7 +1,8 @@
 /**
  * A Durable Object's storage: one `bun:sqlite` file per object, under the trial's `dataDir` at
- * `do/<Class>/<name>.sqlite`. The platform owns it, not the object: eviction drops the object's
- * memory and keeps this file, its key-value pairs, its own SQL tables and its alarm.
+ * `do/<Class>/<name>-<hash>.sqlite` ({@link storagePath}). The platform owns it, not the object:
+ * eviction drops the object's memory and keeps this file, its key-value pairs, its own SQL tables
+ * and its alarm.
  *
  * {@link DoStore} is the synchronous store the platform keeps open; the object sees it through the
  * asynchronous storage API in `state.ts`, which suspends at the input gate. {@link StorageFile}
@@ -9,6 +10,7 @@
  */
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { configureJournal, openDatabase } from "./sqlite.ts";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { deserializeStructured, serializeStructured } from "./codec.ts";
@@ -17,7 +19,7 @@ import { type SqlEnv, splitStatements, tokenize } from "./sql.ts";
 /** Tables the platform keeps in every object's file. */
 export const KV_TABLE = "_tear_kv";
 export const ALARM_TABLE = "_tear_alarm";
-/** The object's id and name, so a restarted host finds the object again from its file. */
+/** The object's id, name and node name (`object`), so a restarted host finds the object again from its file. */
 export const META_TABLE = "_tear_meta";
 /** Hibernatable WebSockets the object accepted: their connection, peer, tags, attachment and url. */
 export const WS_TABLE = "_tear_ws";
@@ -104,9 +106,17 @@ export function runSql<Row = Record<string, unknown>>(db: Database, env: SqlEnv,
   return env.withSlot !== undefined ? env.withSlot(exec) : exec();
 }
 
-/** Where a Durable Object's file lives in `dataDir`. */
+/**
+ * Where a Durable Object's file lives in `dataDir`. Names are case-sensitive and unbounded, and file
+ * systems may be neither (APFS and NTFS fold case; a file name is at most 255 bytes), so the file is
+ * named by a hash of the name's UTF-16 code units (128 bits of SHA-256), after a readable prefix of
+ * its safe characters: the same name always gets the same file, on any file system, and two names
+ * don't share one.
+ */
 export function storagePath(dataDir: string, className: string, name: string): string {
-  return join(dataDir, "do", className, `${encodeURIComponent(name)}.sqlite`);
+  const hash = createHash("sha256").update(Buffer.from(name, "utf16le")).digest("hex").slice(0, 32);
+  const readable = name.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64);
+  return join(dataDir, "do", className, `${readable}-${hash}.sqlite`);
 }
 
 /** The pending alarm row: its time, whether it fired and its handler hasn't finished, and its retries. */
@@ -407,6 +417,11 @@ export class StorageFile {
 
   list(opts: ListOptions = {}): Map<string, unknown> {
     return this.read(new Map<string, unknown>(), (db) => listKv(db, opts));
+  }
+
+  /** A `_tear_meta` value, or null. */
+  meta(key: string): string | null {
+    return this.read<string | null>(null, (db) => db.query<{ value: string }, [string]>(`select value from ${META_TABLE} where key = ?`).get(key)?.value ?? null);
   }
 
   /** The stored alarm (pending or running), or null. */
