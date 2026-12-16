@@ -288,15 +288,17 @@ const RESERVED = new Set(["env", "shared"]);
 
 /**
  * Throws when two process hosts would keep their files in one directory. A host's `dataDir` and
- * `recordDir` are `<trial>/<name>` with every character but ASCII letters, digits, `-` and `_`
- * replaced by `_` (tear's `host_dir_name`), compared without case because macOS and Windows file
- * systems ignore it; none may be the hosts' `sharedDir`, `<trial>/shared`.
+ * `recordDir` are `<trial>/<name>` with every character (code point, as in tear's
+ * `host_dir_name`) but ASCII letters, digits, `-` and `_` replaced by `_`, compared without case
+ * because macOS and Windows file systems ignore it; none may be empty (`<trial>` itself) or the
+ * hosts' `sharedDir`, `<trial>/shared`.
  */
 function refuseSharedHostDirs(what: string, names: readonly string[]): void {
   const caseFs = "on a case-insensitive file system (macOS, Windows)";
-  const dirOf = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, "_");
+  const dirOf = (name: string) => name.replace(/[^A-Za-z0-9_-]/gu, "_");
   const taken = new Map<string, string>();
   for (const name of names) {
+    if (name.length === 0) throw new Error(`${what}: host "": a host needs a name: its directory would be <trial> itself`);
     const dir = dirOf(name);
     const folded = dir.toLowerCase();
     if (folded === "shared") {

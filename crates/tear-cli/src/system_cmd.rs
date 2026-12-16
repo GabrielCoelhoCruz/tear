@@ -910,17 +910,7 @@ fn system_verdict(mode: &SystemMode, report: &Value, same: bool) -> Verdict {
 /// A declaration as `@tear/mbt/cli describe` wrote it, its hosts' names checked.
 fn decode_declaration(v: Value) -> Result<Declaration, String> {
     let decl: Declaration = serde_json::from_value(v).map_err(|e| e.to_string())?;
-    if let Some(h) = decl
-        .hosts
-        .iter()
-        .find(|h| h.name == tear_run::system::SHARED_DIR)
-    {
-        return Err(format!(
-            "host {:?}: the name is taken: every host's sharedDir is <trial>/{}",
-            h.name,
-            tear_run::system::SHARED_DIR
-        ));
-    }
+    tear_run::system::check_host_dirs(decl.hosts.iter().map(|h| h.name.as_str()))?;
     if let Some(h) = decl.hosts.iter().find(|h| h.max_trials == Some(0)) {
         return Err(format!(
             "host {:?}: maxTrials must be a whole number >= 1, got 0",

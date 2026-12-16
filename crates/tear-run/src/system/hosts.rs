@@ -97,15 +97,18 @@ impl SystemHosts {
     /// `shared`). Nothing starts until the first `open`.
     ///
     /// # Panics
-    /// If two hosts would share a directory: a host's directory would be the shared one (a host
-    /// named `shared`), or two hosts' directory names are the same ([`host_dir_name`]) or differ
-    /// only in case, one directory on a case-insensitive file system.
+    /// If two hosts would share a directory ([`check_host_dirs`]): a host's directory would be
+    /// the shared one (a host named `shared`) or the root (an empty name), or two hosts'
+    /// directory names are the same ([`host_dir_name`]) or differ only in case, one directory on
+    /// a case-insensitive file system. Callers check first, to report it as an error.
     pub fn new<'n>(
         specs: Vec<SystemHostSpec>,
         names: impl IntoIterator<Item = &'n str>,
         data_root: &Path,
     ) -> Self {
-        refuse_shared_host_dirs(specs.iter().map(|s| s.name.as_str()));
+        if let Err(e) = check_host_dirs(specs.iter().map(|s| s.name.as_str())) {
+            panic!("{e}");
+        }
         let data_root_str = data_root.to_string_lossy().into_owned();
         let shared_dir = data_root.join(SHARED_DIR);
         let shared_dir_str = shared_dir.to_string_lossy().into_owned();
@@ -834,39 +837,51 @@ pub fn host_dir_name(name: &str) -> String {
         .collect()
 }
 
-/// Panics when two of the hosts `names` would keep their files in one directory: a host's
-/// directory is [`host_dir_name`] (in the data root and in the recording root), compared without
-/// case because macOS and Windows file systems ignore it, and none may be the shared directory.
-fn refuse_shared_host_dirs<'n>(names: impl IntoIterator<Item = &'n str>) {
+/// Why hosts `names` can't each keep their files in a directory of their own, if they can't. A
+/// host's directory is [`host_dir_name`] (in the data root and in the recording root), compared
+/// without case because macOS and Windows file systems ignore it; none may be empty (the root
+/// itself) or the shared directory.
+///
+/// # Errors
+/// Names the host, or both hosts, and the directory.
+pub fn check_host_dirs<'n>(names: impl IntoIterator<Item = &'n str>) -> Result<(), String> {
     const CASE: &str = "on a case-insensitive file system (macOS, Windows)";
     let mut taken: HashMap<String, &str> = HashMap::new();
     for name in names {
+        if name.is_empty() {
+            return Err(
+                "host \"\": a host needs a name: its directory would be <trial> itself".to_owned(),
+            );
+        }
         let dir = host_dir_name(name);
         let folded = dir.to_ascii_lowercase();
-        assert!(
-            folded != SHARED_DIR,
-            "host {name:?}: the name is taken: every host's sharedDir is <trial>/{SHARED_DIR}{}",
-            if dir == SHARED_DIR {
+        if folded == SHARED_DIR {
+            let case = if dir == SHARED_DIR {
                 String::new()
             } else {
                 format!(", one directory with <trial>/{dir} {CASE}")
-            }
-        );
+            };
+            return Err(format!(
+                "host {name:?}: the name is taken: every host's sharedDir is <trial>/{SHARED_DIR}{case}"
+            ));
+        }
         if let Some(other) = taken.insert(folded, name) {
             let other_dir = host_dir_name(other);
-            if other_dir == dir {
-                panic!(
+            return Err(if other_dir == dir {
+                format!(
                     "hosts {other:?} and {name:?} would share the directory <trial>/{dir}: a \
                      host's directory is its name with every character but ASCII letters, \
                      digits, '-' and '_' replaced by '_'; rename one"
-                );
-            }
-            panic!(
-                "hosts {other:?} and {name:?} would share a directory: <trial>/{other_dir} and \
-                 <trial>/{dir} are one directory {CASE}; rename one"
-            );
+                )
+            } else {
+                format!(
+                    "hosts {other:?} and {name:?} would share a directory: <trial>/{other_dir} \
+                     and <trial>/{dir} are one directory {CASE}; rename one"
+                )
+            });
         }
     }
+    Ok(())
 }
 
 /// Deterministic sorted digest of directories, regular files, and symlinks inside a directory
