@@ -437,24 +437,31 @@ export type SystemReply =
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-function rejectBigint(_key: string, value: unknown): unknown {
-  if (typeof value === "bigint") {
-    throw new ProtocolError("a bigint inside an app value can't be sent as JSON; convert it first");
+/** The `TypeError` message this engine's `JSON.stringify` throws at a bigint (Bun and Node differ). */
+const BIGINT_MESSAGE = (() => {
+  try {
+    JSON.stringify(0n);
+  } catch (e) {
+    return (e as Error).message;
   }
-  return value;
-}
+  return undefined;
+})();
 
 /**
- * `JSON.stringify(value, rejectBigint)`, the same text or the same error. A replacer function
- * takes the engine off its fast stringify path, so the plain call runs first; any value it
- * accepts holds no bigint, so the replacer would have returned every value as is. Only when it
- * throws does the replacer run, to throw what it always did. Exported for its equivalence test.
+ * `value` as JSON text, in one walk, with a bigint (or a boxed one) refused as a `ProtocolError`.
+ * The engine's own bigint error is turned into it: a replacer function would take the engine off
+ * its fast stringify path, and running the plain call first and a replacer after it would read
+ * the app's getters, `toJSON` and proxies twice. Every other error is thrown as it is.
+ * Exported for its equivalence test.
  */
 export function appJson(value: unknown): string {
   try {
     return JSON.stringify(value);
-  } catch {
-    return JSON.stringify(value, rejectBigint);
+  } catch (e) {
+    if (e instanceof TypeError && e.message === BIGINT_MESSAGE) {
+      throw new ProtocolError("a bigint inside an app value can't be sent as JSON; convert it first");
+    }
+    throw e;
   }
 }
 
