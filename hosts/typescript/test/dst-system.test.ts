@@ -13,7 +13,7 @@ import {
   openSystem,
   resolvePlaywrightBrowsersPath,
 } from "../src/dst/index.ts";
-import { virtualPidForHost } from "../src/dst/system.ts";
+import { safeDirName, virtualPidForHost } from "../src/dst/system.ts";
 import {
   ensureComponentBuild,
   fnv128File,
@@ -523,6 +523,15 @@ describe("ReplaySwitch helpers", () => {
     // Deterministic independent of checkout path.
     expect(virtualPidForHost("server")).toBe(pid);
     expect(virtualPidForHost("client")).not.toBe(pid);
+  });
+
+  test("safeDirName names a host's directory per code point, as tear does, so names test() takes stay apart", () => {
+    // test() takes 😀 and __ because tear gives them <trial>/_ and <trial>/__; openSystem must too.
+    expect(safeDirName("😀")).toBe("_");
+    expect(safeDirName("__")).toBe("__");
+    expect(safeDirName("api.v1")).toBe("api_v1");
+    expect(safeDirName("服务器")).toBe("___");
+    expect(safeDirName("a-b_C9")).toBe("a-b_C9");
   });
 });
 

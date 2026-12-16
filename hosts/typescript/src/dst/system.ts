@@ -497,8 +497,10 @@ async function loadSystemDecl(absFile: string): Promise<SystemDecl> {
 // ---------------------------------------------------------------------------------------------
 // Child host process transport (TEAR_CHANNEL_FDS on POSIX, TEAR_CHANNEL_ADDR on Windows)
 
-function safeDirName(name: string): string {
-  return name.replace(/[^A-Za-z0-9_-]/g, "_");
+/** A host's directory under dataRoot: its name with every code point but ASCII letters, digits,
+ * '-' and '_' replaced by '_', as in tear's `host_dir_name` and `test()`'s check. */
+export function safeDirName(name: string): string {
+  return name.replace(/[^A-Za-z0-9_-]/gu, "_");
 }
 
 interface SpawnChildHostOptions {
