@@ -294,9 +294,7 @@ fn init_rust_builds_for_a_digit_leading_or_reserved_directory_name() {
             tear
         } else {
             let mut cargo = Command::new("cargo");
-            cargo
-                .args(["test", "--offline", "--manifest-path"])
-                .arg(&manifest);
+            cargo.args(["test", "--manifest-path"]).arg(&manifest);
             cargo
         };
         let ran = run
