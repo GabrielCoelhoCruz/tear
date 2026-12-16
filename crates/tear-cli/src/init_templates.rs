@@ -163,8 +163,9 @@ pub fn scaffold_pbt_ts(dest: &Path, name: &str, repo_root: Option<&Path>) -> Cli
 
 pub fn scaffold_pbt_rust(dest: &Path, name: &str, repo_root: Option<&Path>) -> CliResult<()> {
     let pbt_dep = cargo_dep("crates/tear-pbt", repo_root);
+    let package = cargo_package(name, false);
     let cargo_toml = format!(
-        "[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n[workspace]\n\n[dev-dependencies]\ntear-pbt = {pbt_dep}\n"
+        "[package]\nname = {package:?}\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n[workspace]\n\n[dev-dependencies]\ntear-pbt = {pbt_dep}\n"
     );
     let test_rs = "use tear_pbt::prelude::*;\n\n#[tear_pbt::test]\nfn reverse_roundtrip() {\n    property(gens::vec(gens::i32_range(-100..=100), 0..=16), |_cx, xs| {\n        let mut copy = xs.clone();\n        copy.reverse();\n        copy.reverse();\n        assert_eq!(copy, xs);\n    })\n    .check();\n}\n";
     fs::create_dir_all(dest.join("src")).map_err(err)?;
@@ -306,8 +307,9 @@ pub fn scaffold_host_rust(dest: &Path, name: &str, repo_root: Option<&Path>) -> 
     let protocol_dep = cargo_dep("crates/tear-protocol", repo_root);
     let host_dep = cargo_dep("crates/tear-host", repo_root);
     let host_dep = host_dep.replace(" }", ", optional = true }");
+    let package = cargo_package(name, true);
     let cargo_toml = format!(
-        "[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n[workspace]\n\n[dependencies]\nserde_json = \"=1.0.154\"\ntear-protocol = {protocol_dep}\n# Optional: a crate whose binary speaks the host protocol itself still counts as a tear host.\ntear-host = {host_dep}\n"
+        "[package]\nname = {package:?}\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n[workspace]\n\n[dependencies]\nserde_json = \"=1.0.154\"\ntear-protocol = {protocol_dep}\n# Optional: a crate whose binary speaks the host protocol itself still counts as a tear host.\ntear-host = {host_dep}\n"
     );
     let main_rs = include_str!("templates/rust_host_main.rs");
     let readme = format!(
@@ -320,6 +322,35 @@ pub fn scaffold_host_rust(dest: &Path, name: &str, repo_root: Option<&Path>) -> 
     fs::write(dest.join("README.md"), readme).map_err(err)?;
     Ok(())
 }
+
+/// A cargo package name from a directory basename: cargo refuses one that starts with a digit
+/// (`9lives` becomes `p_9lives`, as in `kotlin_package`). A library named `test`, `std` or `core`
+/// shadows the built-in crate its tests use, and a binary can't share a name with a directory
+/// cargo makes in `target/debug` (on any case, since a filesystem may ignore case), so those
+/// become `test_` and `build_`.
+fn cargo_package(name: &str, has_bin: bool) -> String {
+    let package = if name.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("p_{name}")
+    } else {
+        name.to_owned()
+    };
+    let reserved = if has_bin {
+        CARGO_TARGET_DIRS
+            .iter()
+            .any(|dir| dir.eq_ignore_ascii_case(&package))
+    } else {
+        SHADOWED_CRATES.contains(&package.as_str())
+    };
+    if reserved {
+        format!("{package}_")
+    } else {
+        package
+    }
+}
+
+const SHADOWED_CRATES: &[&str] = &["core", "std", "test"];
+
+const CARGO_TARGET_DIRS: &[&str] = &["build", "deps", "examples", "incremental"];
 
 /// A Swift target/module name from a directory basename: identifiers cannot contain `-`, cannot
 /// start with a digit, and cannot be a reserved word.
@@ -1034,6 +1065,43 @@ mod tests {
         }
         assert_eq!(kotlin_package("my-app"), "my_app");
         assert_eq!(kotlin_package("9lives"), "p_9lives");
+    }
+
+    #[test]
+    fn cargo_package_guards_leading_digits_and_reserved_names() {
+        for has_bin in [false, true] {
+            assert_eq!(cargo_package("9lives", has_bin), "p_9lives");
+            assert_eq!(cargo_package("9lives-pbt", has_bin), "p_9lives-pbt");
+        }
+        for name in ["test", "std", "core"] {
+            assert_eq!(cargo_package(name, false), format!("{name}_"), "{name}");
+            assert_eq!(cargo_package(name, true), name, "a {name} binary builds");
+        }
+        for name in [
+            "build",
+            "deps",
+            "examples",
+            "incremental",
+            "Build",
+            "EXAMPLES",
+        ] {
+            assert_eq!(cargo_package(name, true), format!("{name}_"), "{name}");
+            assert_eq!(cargo_package(name, false), name, "{name} has no binary");
+        }
+        // Names that already build are written unchanged, so existing scaffolds keep theirs.
+        for name in [
+            "my-app",
+            "lives9",
+            "tests",
+            "Test",
+            "alloc",
+            "proc_macro",
+            "fn",
+            "builds",
+        ] {
+            assert_eq!(cargo_package(name, false), name, "{name}");
+            assert_eq!(cargo_package(name, true), name, "{name}");
+        }
     }
 
     #[test]
