@@ -30,6 +30,7 @@ import {
   rebaseDecisions,
   timersLabel,
 } from "../src/dst/switch.ts";
+import { reply } from "@tear/mbt";
 import { deriveSubseed } from "../src/effect/prng.ts";
 import { emptyLog, type SystemReply } from "../src/system/protocol.ts";
 
@@ -526,6 +527,180 @@ describe("ReplaySwitch helpers", () => {
   });
 });
 
+// What `tear test` delivers for a fake service's reply parts is the reference: the Rust fabric
+// (`crates/tear-mbt-core/src/system/fabric.rs`, `service_reply`) parses the head and strips
+// HTTP/1.1 chunk framing. `openSystem()` (and so every exported test) replays the same parts
+// through `ReplaySwitch.replyService`, so the app must read the same bytes there.
+describe("ReplaySwitch replays a fake service's reply parts as tear test delivers them", () => {
+  /** A switch with one open call, `llm#1`, from host `server` to fake service `llm`. */
+  function openCall(): ReplaySwitch {
+    const sw = new ReplaySwitch({
+      hosts: [{ name: "server", nodes: ["server"] }],
+      services: ["llm"],
+      links: { server: ["llm"] },
+      epochNs: 1_000n,
+      horizonNs: 0n,
+    });
+    sw.beginStep();
+    sw.absorb(
+      "server",
+      "server",
+      replyOf({
+        out: [
+          {
+            conn: "s1",
+            from: "server",
+            to: "llm",
+            kind: "request",
+            method: "POST",
+            url: "http://llm.tear.test/v1/chat",
+            headers: {},
+            body: { text: "hi" },
+          },
+        ],
+      }),
+    );
+    expect(sw.openCalls().map((c) => c.id)).toEqual(["llm#1"]);
+    return sw;
+  }
+
+  /** Delivers everything queued and returns what the app received from the service. */
+  function appReceives(sw: ReplaySwitch): Array<Record<string, unknown>> {
+    for (let ready = sw.ready(); ready.length > 0; ready = sw.ready()) sw.take(ready[0]!);
+    return sw
+      .currentDeliveries()
+      .filter((d) => d.from === "llm")
+      .map((d) => {
+        const p = d.payload as Record<string, unknown>;
+        if (p["kind"] === "response") return { kind: "response", status: p["status"], body: p["body"], stream: p["stream"] };
+        if (p["kind"] === "chunk") return { kind: "chunk", text: (p["body"] as { text?: string }).text };
+        return { kind: p["kind"] };
+      });
+  }
+
+  const streamed = (status: number, text: string) => [
+    { kind: "response", status, body: undefined, stream: true },
+    { kind: "chunk", text },
+  ];
+
+  test("an SSE frame from reply.sseJson reaches the app without its HTTP/1.1 chunk framing", () => {
+    const frame = reply.sseJson({ delta: "Hel" });
+    // Fixture guard: the part really carries chunk framing, so the case is not vacuous.
+    expect(frame).toEqual({ kind: "send", text: '17\r\ndata: {"delta":"Hel"}\n\n\r\n' });
+    const sw = openCall();
+    sw.replyService("llm", "llm#1", reply.sseHead());
+    sw.replyService("llm", "llm#1", frame);
+    sw.replyService("llm", "llm#1", reply.end());
+    expect(appReceives(sw)).toEqual([...streamed(200, 'data: {"delta":"Hel"}\n\n'), { kind: "end" }]);
+    expect(sw.openCalls()).toEqual([]);
+  });
+
+  test("ndjson lines and shell stdout reach the app as bare lines", () => {
+    const sw = openCall();
+    sw.replyService("llm", "llm#1", reply.ndjsonHead());
+    sw.replyService("llm", "llm#1", reply.ndjson({ n: 1 }));
+    sw.replyService("llm", "llm#1", reply.shellStdout("hi\n"));
+    expect(appReceives(sw)).toEqual([
+      ...streamed(200, '{"n":1}\n'),
+      { kind: "chunk", text: '{"stdout":"hi\\n"}\n' },
+    ]);
+  });
+
+  test("a chunked head given as its own part (what an exported sys.service().head() step sends) de-chunks the raw send after it", () => {
+    // `tear export` writes a failing streamed step as `sys.act(service, { call, part })` with the
+    // raw part, after a `sys.service(..).head(..)` step that declared the stream chunked.
+    const sw = openCall();
+    sw.enqueueServiceFrames("llm", "POST", "/v1/chat", [
+      { kind: "head", status: 200, headers: { "content-type": "text/event-stream", "transfer-encoding": "chunked" } },
+    ]);
+    sw.replyService("llm", "llm#1", { kind: "send", text: '17\r\ndata: {"delta":"Hel"}\n\n\r\n' });
+    expect(appReceives(sw)).toEqual(streamed(200, 'data: {"delta":"Hel"}\n\n'));
+  });
+
+  test("a chunk split across sends reaches the app once it is whole, counted in bytes", () => {
+    const sw = openCall();
+    sw.replyService("llm", "llm#1", reply.sseHead());
+    // "é" is two UTF-8 bytes: the chunk size counts bytes, not string characters.
+    const part = reply.sseJson({ d: "é" }) as { text: string };
+    expect(part.text.startsWith("12\r\n")).toBe(true); // 18 bytes, though 17 characters
+    sw.replyService("llm", "llm#1", { kind: "send", text: part.text.slice(0, 9) });
+    expect(appReceives(sw)).toEqual([{ kind: "response", status: 200, body: undefined, stream: true }]);
+    sw.replyService("llm", "llm#1", { kind: "send", text: part.text.slice(9) });
+    expect(appReceives(sw)).toEqual(streamed(200, 'data: {"d":"é"}\n\n'));
+  });
+
+  test("the terminating chunk in a send ends the response", () => {
+    const sw = openCall();
+    sw.replyService("llm", "llm#1", {
+      kind: "send",
+      text: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX-A: 1\r\n\r\n",
+    });
+    expect(appReceives(sw)).toEqual([...streamed(200, "abc"), { kind: "end" }]);
+    expect(sw.openCalls()).toEqual([]);
+  });
+
+  test("a whole chunked response is answered with its de-chunked body", () => {
+    const sw = openCall();
+    sw.replyService("llm", "llm#1", {
+      kind: "respond",
+      text: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+    });
+    expect(appReceives(sw)).toEqual([{ kind: "response", status: 200, body: { text: "abcde" }, stream: undefined }]);
+  });
+
+  test("a body that is not chunked passes through unchanged, even when it looks like chunk framing", () => {
+    // Content-Length response: the body is the bytes after the head.
+    const a = openCall();
+    a.replyService("llm", "llm#1", { kind: "respond", text: "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n3\r\nabc\r\n" });
+    expect(appReceives(a)).toEqual([{ kind: "response", status: 200, body: { text: "3\r\nabc\r\n" }, stream: undefined }]);
+    // A streamed head with no Transfer-Encoding: every send is raw body bytes.
+    const b = openCall();
+    b.replyService("llm", "llm#1", { kind: "send", text: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n" });
+    b.replyService("llm", "llm#1", { kind: "send", text: "3\r\nabc\r\n" });
+    expect(appReceives(b)).toEqual(streamed(200, "3\r\nabc\r\n"));
+    // A chunk frame part (what sys.service().send() and deliver() reply with) is already the
+    // body: after a chunked head it is not de-chunked again.
+    const c = openCall();
+    c.replyService("llm", "llm#1", { kind: "head", status: 200, headers: { "transfer-encoding": "chunked" } });
+    c.replyService("llm", "llm#1", { kind: "frames", frames: [{ kind: "chunk", body: "3\r\nabc\r\n" }] });
+    expect(appReceives(c)).toEqual(streamed(200, "3\r\nabc\r\n"));
+  });
+
+  test("a leading byte order mark in a body reaches the app", () => {
+    // The fabric's `Body::from_bytes` keeps U+FEFF; a decoder that strips it would change the body.
+    const a = openCall();
+    a.replyService("llm", "llm#1", { kind: "respond", text: "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n\uFEFFabc" });
+    expect(appReceives(a)).toEqual([{ kind: "response", status: 200, body: { text: "\uFEFFabc" }, stream: undefined }]);
+    const b = openCall();
+    b.replyService("llm", "llm#1", reply.sseHead());
+    b.replyService("llm", "llm#1", { kind: "send", text: "6\r\n\uFEFFabc\r\n" });
+    expect(appReceives(b)).toEqual(streamed(200, "\uFEFFabc"));
+  });
+
+  test("a chunk size is read as the fabric reads it: hex, an optional '+', and an extension after ';'", () => {
+    const sw = openCall();
+    sw.replyService("llm", "llm#1", reply.sseHead());
+    sw.replyService("llm", "llm#1", { kind: "send", text: "+3\r\nabc\r\nA;ext=1\r\n0123456789\r\n" });
+    expect(appReceives(sw)).toEqual(streamed(200, "abc0123456789"));
+  });
+
+  test("an empty body stays empty", () => {
+    const b = openCall();
+    b.replyService("llm", "llm#1", { kind: "respond", text: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n" });
+    expect(appReceives(b)).toEqual([{ kind: "response", status: 204, body: { text: "" }, stream: undefined }]);
+    // A chunked head alone sends the head and no empty chunk.
+    const c = openCall();
+    c.replyService("llm", "llm#1", reply.sseHead());
+    expect(appReceives(c)).toEqual([{ kind: "response", status: 200, body: undefined, stream: true }]);
+  });
+
+  test("a malformed chunk size is refused with the call named", () => {
+    const sw = openCall();
+    sw.replyService("llm", "llm#1", reply.sseHead());
+    expect(() => sw.replyService("llm", "llm#1", { kind: "send", text: "zz\r\nabc\r\n" })).toThrow(/llm#1.*chunk size/);
+  });
+});
+
 describe("component-cache validator", () => {
   test("validates .tear-component.json + .tear-built + .tear-deps on warm hit (<2ms)", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tear-comp-cache-test-"));
@@ -894,6 +1069,50 @@ describe("openSystem() on Node engine (examples/node-http-race/orders.system.ts)
       });
       // An empty node part forms no link the driver accepts on its side either.
       await expect(sys.act("env", { kind: "hold", from: "client", to: "" })).rejects.toThrow(/env\.hold needs a link/);
+    } finally {
+      await sys.close();
+    }
+  });
+});
+
+describe("openSystem() replays a streamed fake-service step as tear test delivers it", () => {
+  const sseSystem = path.join(import.meta.dir, "fixtures/sse.system.ts");
+  const FRAME = 'data: {"delta":"Hel"}\n\n';
+
+  test("the app reads the SSE frame, not its chunk framing, from an exported raw send step", async () => {
+    const sys = await openSystem(sseSystem, { seed: 1n });
+    try {
+      await sys.act("app", "ask");
+      // The steps `tear export` writes for a failing streamed step: a de-chunked head, then the
+      // failing step's raw part through `sys.act`.
+      await sys.service("llm").head("POST", "/v1/chat", {
+        status: 200,
+        headers: { "content-type": "text/event-stream", "transfer-encoding": "chunked" },
+      });
+      const part = reply.sseJson({ delta: "Hel" });
+      expect(part).toEqual({ kind: "send", text: '17\r\ndata: {"delta":"Hel"}\n\n\r\n' });
+      await sys.act("llm", { call: "llm#1", part });
+      await sys.act("llm", { call: "llm#1", part: reply.end() });
+      expect(await sys.observe<{ text: string; done: boolean }>("app")).toEqual({ text: FRAME, done: true });
+    } finally {
+      await sys.close();
+    }
+  });
+
+  test("a body sent with sys.service().send() after a chunked head reaches the app as given", async () => {
+    // `tear export` writes each successful streamed step this way: the head keeps
+    // `transfer-encoding: chunked`, and the chunk is the de-chunked body.
+    const sys = await openSystem(sseSystem, { seed: 1n });
+    try {
+      await sys.act("app", "ask");
+      await sys.service("llm").head("POST", "/v1/chat", {
+        status: 200,
+        headers: { "content-type": "text/event-stream", "transfer-encoding": "chunked" },
+      });
+      await sys.service("llm").send("POST", "/v1/chat", FRAME);
+      await sys.service("llm").send("POST", "/v1/chat", new TextEncoder().encode("3\r\nabc\r\n"));
+      await sys.service("llm").end("POST", "/v1/chat");
+      expect(await sys.observe<{ text: string; done: boolean }>("app")).toEqual({ text: FRAME + "3\r\nabc\r\n", done: true });
     } finally {
       await sys.close();
     }
