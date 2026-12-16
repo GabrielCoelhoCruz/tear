@@ -263,6 +263,96 @@ fn errors_are_human_on_stderr_and_exit_3() {
 }
 
 #[test]
+fn pbt_verify_refuses_a_mistyped_runner_or_family_as_a_usage_error() {
+    let cases = [
+        (
+            "--runner",
+            "typescirpt",
+            "error: unknown --runner \"typescirpt\"; expected python-reference, typescript, rust, or swift\n",
+        ),
+        (
+            "--family",
+            "shrinkng",
+            "error: unknown --family \"shrinkng\"; expected prng, generators, tokens, targeting, shrinking, or loop\n",
+        ),
+    ];
+    for (flag, typo, expected) in cases {
+        for json in [false, true] {
+            let mut args = vec!["pbt", "verify", flag, typo];
+            if json {
+                args.push("--json");
+            }
+            let out = run(&args);
+            assert_eq!(out.status.code(), Some(3), "{args:?}: {}", said(&out));
+            assert!(out.stdout.is_empty(), "{args:?}: {}", said(&out));
+            assert_eq!(String::from_utf8_lossy(&out.stderr), expected, "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn pbt_verify_passes_known_runners_and_families_through_to_the_spec_it_runs() {
+    // A stand-in spec: its verify.ts echoes the arguments tear forwarded, and its
+    // runners.json names a runner the repository's spec doesn't have.
+    let spec = tempfile::tempdir().unwrap();
+    std::fs::write(
+        spec.path().join("verify.ts"),
+        "console.log(JSON.stringify(process.argv.slice(2)));\n",
+    )
+    .unwrap();
+    std::fs::write(
+        spec.path().join("runners.json"),
+        r#"{"version":1,"runners":[{"id":"kotlin"}]}"#,
+    )
+    .unwrap();
+    let spec_dir = spec.path().to_str().unwrap();
+
+    let known = run(&[
+        "pbt",
+        "verify",
+        "--spec-dir",
+        spec_dir,
+        "--runner",
+        "kotlin",
+        "--family",
+        "loop",
+    ]);
+    assert_eq!(known.status.code(), Some(0), "{}", said(&known));
+    assert_eq!(
+        String::from_utf8_lossy(&known.stdout),
+        "[\"--runner\",\"kotlin\",\"--family\",\"loop\"]\n"
+    );
+
+    // Like verify.ts, the last of a repeated flag wins, and only that one is checked.
+    let repeated = run(&[
+        "pbt",
+        "verify",
+        "--spec-dir",
+        spec_dir,
+        "--runner",
+        "typo",
+        "--runner",
+        "kotlin",
+        "--family",
+        "typo",
+        "--family",
+        "loop",
+    ]);
+    assert_eq!(repeated.status.code(), Some(0), "{}", said(&repeated));
+    assert_eq!(
+        String::from_utf8_lossy(&repeated.stdout),
+        "[\"--runner\",\"kotlin\",\"--family\",\"loop\"]\n"
+    );
+
+    let other_spec = run(&["pbt", "verify", "--spec-dir", spec_dir, "--runner", "rust"]);
+    assert_eq!(other_spec.status.code(), Some(3), "{}", said(&other_spec));
+    assert_eq!(
+        String::from_utf8_lossy(&other_spec.stderr),
+        "error: unknown --runner \"rust\"; expected kotlin\n"
+    );
+}
+
+#[test]
 fn doctor_and_its_json_agree() {
     let human = run(&["doctor"]);
     assert_eq!(human.status.code(), Some(0), "{}", said(&human));
