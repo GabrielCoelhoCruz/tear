@@ -1861,6 +1861,49 @@ fn ergo_project() -> tempfile::TempDir {
     p
 }
 
+/// A system's --max-steps is held to the same replay-token limit as a single-host test's: above
+/// it, tear refuses the flag before starting any host instead of panicking after the first trial.
+#[test]
+fn a_system_max_steps_above_the_replay_token_limit_is_a_usage_error() {
+    let p = project();
+    let file = "chat/chat.system.ts";
+    let (code, out) = tear_human(
+        p.path(),
+        &[
+            "test",
+            file,
+            "--fixed",
+            "--runs",
+            "1",
+            "--max-steps",
+            "16385",
+        ],
+    );
+    assert_eq!(code, 3, "{out}");
+    assert!(
+        out.contains(
+            "error: --max-steps takes at most 16384 (the most steps a replay token holds), got 16385"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("panicked"), "{out}");
+
+    let (code, rep) = tear(
+        p.path(),
+        &[
+            "test",
+            file,
+            "--fixed",
+            "--max-steps",
+            "16384",
+            "--time",
+            "0s",
+        ],
+    );
+    assert_eq!(code, 2, "the limit itself is accepted: {rep}");
+    assert_eq!(rep["verdict"], "unknown", "{rep}");
+}
+
 /// A host whose start() throws: the report names the error, its type and where it was thrown, in
 /// the human output (right under failed:) and in the JSON failure, without --host-stderr.
 #[test]

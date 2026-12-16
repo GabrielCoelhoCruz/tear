@@ -2028,6 +2028,18 @@ impl BugChoice {
     }
 }
 
+/// `--max-steps N`, refused above the most steps a replay token can hold: a trial that long
+/// would run, then fail to encode its token.
+pub(crate) fn max_steps_flag(n: u64) -> CliResult<usize> {
+    let max = tear_mbt_core::tape::MAX_STEPS;
+    if n > max as u64 {
+        return Err(CliError::new(format!(
+            "--max-steps takes at most {max} (the most steps a replay token holds), got {n}"
+        )));
+    }
+    Ok(n as usize)
+}
+
 /// `tear test`'s flags for systems.
 #[derive(Clone, Debug)]
 pub struct SystemOpts {
@@ -2268,7 +2280,7 @@ impl SystemOpts {
                 }
                 "--max-steps" => {
                     explore_only(flag)?;
-                    o.max_steps = Some(number("a number of steps")? as usize);
+                    o.max_steps = Some(max_steps_flag(number("a number of steps")?)?);
                 }
                 "--max-trials" => {
                     o.shrink.max_trials = number("a number of shrink trials")? as usize;
@@ -2666,6 +2678,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn max_steps_is_refused_above_the_replay_token_limit() {
+        let o = SystemOpts::parse(SystemMode::Explore, &s(&["--max-steps", "16384"])).unwrap();
+        assert_eq!(
+            o.max_steps,
+            Some(16384),
+            "the token limit itself is accepted"
+        );
+        let e = SystemOpts::parse(SystemMode::Explore, &s(&["--max-steps", "16385"])).unwrap_err();
+        assert_eq!(
+            e.message,
+            "--max-steps takes at most 16384 (the most steps a replay token holds), got 16385"
+        );
     }
 
     #[test]
