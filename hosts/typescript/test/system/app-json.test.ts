@@ -250,7 +250,7 @@ describe("appJson gives the naive bigint-refusing stringify's exact text or erro
       "text",
       "text after app code",
     ]);
-  });
+  }, 60_000); // about 0.4 s alone; a shared, loaded machine can take ten times that
 
   test("a bigint's own toJSON runs before the check, in both", () => {
     const proto = BigInt.prototype as unknown as { toJSON?: () => string };
@@ -313,17 +313,31 @@ describe("appJson gives the naive bigint-refusing stringify's exact text or erro
     expect(thrown({ get x() { return JSON.stringify({ n: 1n }); } })).toEqual(new ProtocolError(BIGINT));
   });
 
-  test("on an engine with neither Error.isError nor util.types.isNativeError, a thrown proxy still comes out as it is", () => {
+  test("off Bun's Error.isError (Node, browsers, workerd), frames keep the replacer, so nothing changes there", () => {
+    // Error.isError is what tells the engine's errors from a proxy without running a trap; without it,
+    // appJson is exactly the old JSON.stringify(value, rejectBigint).
     const script = `
       delete Error.isError;
-      delete process.getBuiltinModule;
       const { appJson } = await import(${JSON.stringify(new URL("../../src/system/protocol.ts", import.meta.url).pathname)});
-      const proxy = new Proxy(new TypeError("x"), { getPrototypeOf() { throw new Error("trap"); } });
-      try { appJson({ get x() { throw proxy; } }); } catch (e) { console.log(e === proxy ? "same" : "replaced: " + e.message); }
-      try { appJson({ n: 1n }); } catch (e) { console.log(e.constructor.name); }
+      const out = (f) => { try { return "sent " + f(); } catch (e) { return e; } };
+      const traps = [];
+      const proxy = new Proxy(new TypeError("JSON.stringify cannot serialize BigInt."), {
+        get: (t, k, r) => (traps.push(String(k)), Reflect.get(t, k, r)),
+        getPrototypeOf: (t) => (traps.push("getPrototypeOf"), Reflect.getPrototypeOf(t)),
+        getOwnPropertyDescriptor: (t, k) => (traps.push(String(k)), Reflect.getOwnPropertyDescriptor(t, k)),
+      });
+      console.log(out(() => appJson({ get x() { throw proxy; } })) === proxy, traps.length);
+      const boxed = out(() => appJson({ n: Object(1n) }));
+      console.log(boxed.constructor.name, boxed.message);
+      const plain = out(() => appJson({ n: 1n }));
+      console.log(plain.constructor.name, plain.message);
     `;
     const run = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
-    expect(run.stdout.trim().split("\n")).toEqual(["same", "ProtocolError"]);
+    expect(run.stdout.trim().split("\n")).toEqual([
+      "true 0",
+      "TypeError JSON.stringify cannot serialize BigInt.", // the old replacer's result, unchanged
+      `ProtocolError ${BIGINT}`,
+    ]);
   });
 
   test("a BigInt.prototype.toJSON present while the module loads doesn't change how a bigint is refused later", () => {
@@ -364,19 +378,33 @@ describe("every frame encoder still refuses a bigint, and half a character, as b
 
   for (const [name, encode] of encoders) {
     test(name, () => {
-      expect(() => encode({ n: 1n })).toThrow(new ProtocolError(BIGINT));
+      const refused = (app: unknown): unknown => {
+        try {
+          encode(app);
+        } catch (e) {
+          return e;
+        }
+        throw new Error("the encoder didn't throw");
+      };
+      const isBigintError = (e: unknown) => {
+        expect(e).toBeInstanceOf(ProtocolError);
+        expect((e as Error).message).toBe(BIGINT);
+      };
+      isBigintError(refused({ n: 1n }));
       // The bigint check runs while encoding, the half-character check on the line after it: the bigint is named first.
-      expect(() => encode({ label: cut, n: 1n })).toThrow(new ProtocolError(BIGINT));
+      isBigintError(refused({ label: cut, n: 1n }));
+      expect(refused({ label: cut })).toBeInstanceOf(ProtocolError);
       expect(() => encode({ label: cut })).toThrow(/holds half a character \(a lone surrogate\)/);
       expect(encode({ label: wave, gone: undefined, at: { toJSON: () => "now" } })).toContain(`{"label":"${wave}","at":"now"}`);
       // A getter is read once: a bigint on its first read is refused even if a second read would send.
       let reads = 0;
-      const app = {
-        get x() {
-          return reads++ === 0 ? 1n : 7;
-        },
-      };
-      expect(() => encode(app)).toThrow(new ProtocolError(BIGINT));
+      isBigintError(
+        refused({
+          get x() {
+            return reads++ === 0 ? 1n : 7;
+          },
+        }),
+      );
       expect(reads).toBe(1);
     });
   }

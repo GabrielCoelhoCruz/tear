@@ -437,47 +437,47 @@ export type SystemReply =
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-/** The `TypeError` messages `JSON.stringify` throws at a bigint: JavaScriptCore (Bun) and V8 (Node). */
-const BIGINT_MESSAGES: ReadonlySet<unknown> = new Set(["JSON.stringify cannot serialize BigInt.", "Do not know how to serialize a BigInt"]);
+const BIGINT = "a bigint inside an app value can't be sent as JSON; convert it first";
 
-/**
- * Whether `e` is a real error object, not a proxy, asked without running any of the app's code:
- * `Error.isError` (Bun), else Node's `util.types.isNativeError`, else `undefined` (unknown).
- */
-const isNativeError: (e: unknown) => boolean | undefined = (() => {
-  const isError = (Error as { isError?: (e: unknown) => boolean }).isError;
-  if (typeof isError === "function") return isError;
-  const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
-  const util = node?.getBuiltinModule?.("node:util") as { types?: { isNativeError?: (e: unknown) => boolean } } | undefined;
-  const native = util?.types?.isNativeError;
-  return typeof native === "function" ? native : () => undefined;
-})();
-
-/** Whether `e` is the engine's own bigint `TypeError`, read from its own data properties only. */
-function engineBigintError(e: unknown): boolean {
-  const native = isNativeError(e);
-  if (native === false) return false;
-  try {
-    if (typeof e !== "object" || e === null || Object.getPrototypeOf(e) !== TypeError.prototype) return false;
-    const message = Object.getOwnPropertyDescriptor(e, "message");
-    return message !== undefined && "value" in message && BIGINT_MESSAGES.has(message.value);
-  } catch {
-    return false; // only an engine without either check gets here, for a proxy whose trap throws
-  }
+function rejectBigint(_key: string, value: unknown): unknown {
+  if (typeof value === "bigint") throw new ProtocolError(BIGINT);
+  return value;
 }
 
+/** The `TypeError` JavaScriptCore's `JSON.stringify` throws at a bigint. */
+const JSC_BIGINT_MESSAGE = "JSON.stringify cannot serialize BigInt.";
+
 /**
- * `value` as JSON text, in one walk, with a bigint (or a boxed one) refused as a `ProtocolError`.
- * A replacer function would take the engine off its fast stringify path, and running the plain
- * call first and a replacer after it would read the app's getters, `toJSON` and proxies twice, so
- * the engine's own bigint error is turned into it instead. Every other error is thrown as it is.
- * Exported for its equivalence test.
+ * `Error.isError` under Bun, else `undefined`. Both are read without running app code: `Bun` is a
+ * non-configurable global, and `isError` is read from its property descriptor. Elsewhere (Node,
+ * browsers, workerd) frames keep the replacer: V8 recurses to a different depth without one, and
+ * an engine without `Error.isError` can't tell its own errors from a proxy without running traps.
+ */
+const bunIsError = ((): ((e: unknown) => boolean) | undefined => {
+  if (typeof (globalThis as { Bun?: unknown }).Bun !== "object") return undefined;
+  const isError: unknown = Object.getOwnPropertyDescriptor(Error, "isError")?.value;
+  return typeof isError === "function" ? (isError as (e: unknown) => boolean) : undefined;
+})();
+
+/**
+ * `value` as JSON text, in one walk, with a bigint refused as a `ProtocolError`. Under Bun a
+ * replacer function takes JavaScriptCore off its fast stringify path, so the plain call runs and
+ * the engine's own bigint error is turned into that `ProtocolError` (a boxed bigint too). It is
+ * recognized by `Error.isError`, its prototype and its own `message` data property, so no app code
+ * runs; any other thrown value comes out as the same object. Exported for its equivalence test.
  */
 export function appJson(value: unknown): string {
+  if (bunIsError === undefined) return JSON.stringify(value, rejectBigint);
   try {
     return JSON.stringify(value);
   } catch (e) {
-    if (engineBigintError(e)) throw new ProtocolError("a bigint inside an app value can't be sent as JSON; convert it first");
+    if (
+      bunIsError(e) &&
+      Object.getPrototypeOf(e) === TypeError.prototype &&
+      Object.getOwnPropertyDescriptor(e, "message")?.value === JSC_BIGINT_MESSAGE
+    ) {
+      throw new ProtocolError(BIGINT);
+    }
     throw e;
   }
 }
