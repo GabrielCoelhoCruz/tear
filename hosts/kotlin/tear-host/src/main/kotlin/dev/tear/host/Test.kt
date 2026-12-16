@@ -191,6 +191,8 @@ public class World<S> internal constructor(
     /** The open calls tear told this host about before the request. */
     public val calls: List<OpenCall>,
     internal val recorder: Recorder,
+    internal val collector: LabelCollector,
+    internal val inCheck: Boolean,
     internal val services: Set<String>,
     private val apps: Map<String, TearHostApp>,
 ) {
@@ -205,6 +207,15 @@ public class World<S> internal constructor(
     public fun emit(name: String, data: JsonValue = JsonNull) {
         require(name.isNotEmpty()) { "emit needs a non-empty name" }
         recorder.events.add(HostEvent(name, data))
+    }
+
+    /**
+     * Reports that this check hit coverage label [tag] in [category]. Only available in
+     * [TearTest.check]; calling it from any other hook fails the trial as a defect.
+     */
+    public fun collect(tag: String, category: String = "events") {
+        if (!inCheck) throw HostError.defect(COLLECT_ONLY_IN_CHECK)
+        collector.collect(tag, category)
     }
 
     /**

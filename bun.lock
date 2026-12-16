@@ -197,7 +197,7 @@
     },
     "hosts/browser": {
       "name": "@anomaly/tear-browser",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "dependencies": {
         "playwright-core": "1.62.1",
       },
@@ -214,7 +214,7 @@
     },
     "hosts/cloudflare": {
       "name": "@anomaly/tear-cloudflare",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "devDependencies": {
         "@tear/host": "workspace:*",
         "@types/bun": "1.4.2",

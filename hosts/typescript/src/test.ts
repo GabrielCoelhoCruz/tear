@@ -12,10 +12,12 @@
 import util from "node:util";
 import { BuiltinsRuntime } from "./builtins/runtime.ts";
 import { serveChannel } from "./channel.ts";
-import type { FailureWire } from "./system/protocol.ts";
+import type { CoverRequirement, FailureWire } from "./system/protocol.ts";
 import {
+  type CollectLabel,
   type Command,
   type EnvAction,
+  MAX_COLLECT_LABELS,
   type SystemEvent,
   type SystemError,
   type SystemErrorKind,
@@ -24,6 +26,8 @@ import {
   FrameReassembler,
   type OpenCall,
   ProtocolError,
+  collectLabel,
+  coverRequirementsFromRecord,
   decodeSystemRequest,
   emptyLog,
   encodeChunkedFrame,
@@ -267,6 +271,12 @@ export interface World<S = undefined, H extends HostMap = HostMap> {
   emit(name: string, data?: unknown): void;
 }
 
+/** What `check` sees: the world plus `collect`, available only in check. */
+export interface CheckWorld<S = undefined, H extends HostMap = HostMap> extends World<S, H> {
+  /** Records a label this check saw, in category "events" unless given. */
+  collect(tag: string, category?: string): void;
+}
+
 /** A test a host serves: its local hosts and how to drive them. */
 export interface Test<A = unknown, S = undefined, H extends HostMap = HostMap> {
   readonly kind: "tear-test";
@@ -285,6 +295,8 @@ export interface Test<A = unknown, S = undefined, H extends HostMap = HostMap> {
   concurrency?: number;
   /** Sends still pending at trial end pass. */
   allowPending?: boolean;
+  /** Coverage requirements by label, in declaration order. */
+  cover?: Readonly<Record<string, number>>;
   readonly hosts: H;
   /** The optional user state, made once at open. */
   state?(): S;
@@ -295,11 +307,11 @@ export interface Test<A = unknown, S = undefined, H extends HostMap = HostMap> {
   /** One call per host reply, in the order the replies arrived; may update w.state and assert. */
   reply?(w: World<S, H>, sent: Sent<A>, reply: unknown): void | Promise<void>;
   /** Read-only invariants, at quiet after boot and every step. */
-  check?(w: World<S, H>): void | Promise<void>;
+  check?(w: CheckWorld<S, H>): void | Promise<void>;
 }
 
 type AnyTest = Test<any, any, any>;
-type AnyWorld = World<any, any>;
+type AnyCheckWorld = CheckWorld<any, any>;
 
 /** A test failure: an assertion, or a known bug the trial ran into. */
 export class TestFailure extends Error {
@@ -770,12 +782,15 @@ export class LocalTrial {
   private snapshots: Record<string, unknown> = {};
   private schedulerNextTimerNs: bigint | null = null;
   private recording: Recorded[] | null = null;
+  private checkLabels: CollectLabel[] = [];
+  private collectSeen = new Set<string>();
+  private inCheck = false;
   private pendingReplies: { sent: Sent; reply: unknown }[] = [];
   private readonly sendCounts = new Map<string, number>();
   /** How many decisions each stream has already reported. */
   private readonly reported = new Map<DecisionStream, { decisions: number; forced: number }>();
   private closed = false;
-  private readonly world: AnyWorld;
+  private readonly world: AnyCheckWorld;
 
   constructor(
     test: AnyTest,
@@ -1154,6 +1169,14 @@ export class LocalTrial {
     return this.hasState ? { state: this.state } : {};
   }
 
+  /** The labels the last check collected, in first-call order. */
+  takeCheckLabels(): readonly CollectLabel[] {
+    const labels = this.checkLabels;
+    this.checkLabels = [];
+    this.collectSeen = new Set();
+    return labels;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
@@ -1410,8 +1433,15 @@ export class LocalTrial {
   }
 
   private async checkOn(): Promise<void> {
+    this.checkLabels = [];
+    this.collectSeen = new Set();
     if (this.test.check === undefined) return;
-    await this.frozen("check", () => this.observing(() => this.test.check!(this.world)));
+    this.inCheck = true;
+    try {
+      await this.frozen("check", () => this.observing(() => this.test.check!(this.world)));
+    } finally {
+      this.inCheck = false;
+    }
   }
 
   private async runReplies(replies: Replies): Promise<void> {
@@ -1572,7 +1602,7 @@ export class LocalTrial {
     this.bumpNow(this.executor.nowNs() ?? this.now);
   }
 
-  private buildWorld(): AnyWorld {
+  private buildWorld(): AnyCheckWorld {
     const trial = this;
     const hosts: Record<string, HostPort> = {};
     for (const name of this.byName.keys()) {
@@ -1590,7 +1620,7 @@ export class LocalTrial {
         },
       });
     }
-    const world: AnyWorld = {
+    const world: AnyCheckWorld = {
       get state() {
         // Outside a read-only hook this is the state itself, which may change in place.
         if (trial.readOnly === null) trial.frozenState = null;
@@ -1651,6 +1681,19 @@ export class LocalTrial {
         if (typeof name !== "string" || name.length === 0) throw new Failed("defect", "emit needs a non-empty event name");
         const event: SystemEvent = { node: trial.node, name, tNs: trial.nowNs() };
         trial.events.push(data === undefined ? event : { ...event, data });
+      },
+      collect(tag: string, category?: string): void {
+        if (!trial.inCheck) throw new Failed("defect", "collect is only available in check");
+        const label = collectLabel(tag, category, (message) => {
+          throw new Failed("defect", message);
+        });
+        const key = JSON.stringify([label.category ?? "events", label.tag]);
+        if (trial.collectSeen.has(key)) return;
+        if (trial.checkLabels.length >= MAX_COLLECT_LABELS) {
+          throw new Failed("defect", "collect: more than 64 labels in one check");
+        }
+        trial.collectSeen.add(key);
+        trial.checkLabels.push(label);
       },
     };
     return world;
@@ -1721,6 +1764,7 @@ function failureOf(err: unknown): SystemError {
 }
 
 function replyFailure(err: unknown, sent: Sent, tag: string): unknown {
+  if (err instanceof Failed && (err.message === "collect is only available in check" || err.message.startsWith("collect: "))) return err;
   const prefix = "reply to " + sent.host + "/" + tag + " (sent in step " + sent.step + "): ";
   if (err instanceof TestFailure) {
     return new TestFailure({ ...err.failure, name: err.failure.name ?? tag, message: prefix + err.failure.message });
@@ -1796,6 +1840,12 @@ export function testInfo(test: AnyTest): TestInfo {
   if (test.allowPending !== undefined && typeof test.allowPending !== "boolean") {
     throw new Failed("protocol", 'test "' + test.id + '": allowPending must be a boolean');
   }
+  let cover: CoverRequirement[] | undefined;
+  if (test.cover !== undefined) {
+    cover = coverRequirementsFromRecord(test.cover, (message) => {
+      throw new Failed("protocol", 'test "' + test.id + '": ' + message);
+    });
+  }
   if (test.description !== undefined && typeof test.description !== "string") {
     throw new Failed("protocol", 'test "' + test.id + '": description must be a string');
   }
@@ -1828,6 +1878,7 @@ export function testInfo(test: AnyTest): TestInfo {
     hosts,
     ...(test.concurrency === undefined ? {} : { concurrency: test.concurrency }),
     ...(test.allowPending === undefined ? {} : { allowPending: test.allowPending }),
+    ...(cover === undefined || cover.length === 0 ? {} : { cover }),
     ...(extraProcesses() === 0 ? {} : { processes: 1 + extraProcesses() }),
   };
 }
@@ -1842,6 +1893,8 @@ export interface TestInfo {
   hosts: string[];
   concurrency?: number;
   allowPending?: boolean;
+  /** Coverage requirements in declaration order. */
+  cover?: CoverRequirement[];
   /** Processes a run holds: this host process plus any it declares beside itself (an owned server). */
   processes?: number;
 }
@@ -2089,7 +2142,12 @@ export async function serveTestsOn(
     id: number,
     t: LocalTrial | undefined,
     outcome: { result: unknown } | SystemError | Record<never, never>,
-    extra: { events?: readonly SystemEvent[]; nextTimerNs?: bigint | null; commands?: readonly Command[] } = {},
+    extra: {
+      events?: readonly SystemEvent[];
+      nextTimerNs?: bigint | null;
+      commands?: readonly Command[];
+      labels?: readonly CollectLabel[];
+    } = {},
   ): string => {
     const events = extra.events ?? [];
     const nowNs = t?.nowNs();
@@ -2109,6 +2167,7 @@ export async function serveTestsOn(
       },
       nodes: [],
       ...(extra.commands === undefined || extra.commands.length === 0 ? {} : { commands: extra.commands }),
+      ...(extra.labels === undefined || extra.labels.length === 0 ? {} : { labels: extra.labels }),
     };
     const state = t?.stateField() ?? {};
     const frame: SystemReply =
@@ -2199,7 +2258,7 @@ export async function serveTestsOn(
       return;
     }
     trial = t;
-    write(reply(id, t, {}, { events: t.takeEvents() }));
+    write(reply(id, t, {}, { events: t.takeEvents(), labels: t.takeCheckLabels() }));
   };
 
   type Settled = { id: number; outcome: { result: unknown } | SystemError };
@@ -2365,7 +2424,7 @@ export async function serveTestsOn(
       case "check": {
         try {
           await t.check(request.calls, request.nowNs);
-          write(reply(id, t, {}, { events: t.takeEvents() }));
+          write(reply(id, t, {}, { events: t.takeEvents(), labels: t.takeCheckLabels() }));
         } catch (err) {
           write(reply(id, t, failureOf(err), { events: t.takeEvents() }));
         }

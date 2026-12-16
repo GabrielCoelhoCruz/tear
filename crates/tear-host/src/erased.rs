@@ -224,6 +224,8 @@ pub trait ErasedTest: Send + Sync {
     fn settle(&self, trial: &mut dyn Any, request: &RequestInfo) -> Result<Value, TestError>;
     fn reply(&self, trial: &mut dyn Any, request: &RequestInfo) -> Result<(), TestError>;
     fn check(&self, trial: &mut dyn Any, request: &RequestInfo) -> Result<(), TestError>;
+    /// The labels the last check collected.
+    fn check_labels(&self, trial: &dyn Any) -> Vec<tear_protocol::Label>;
     /// The events emitted since the last call.
     fn events(&self, trial: &mut dyn Any) -> Vec<Event>;
     /// The trial's state as JSON; None when the test keeps none (State = ()).
@@ -427,6 +429,9 @@ impl<T: Test> ErasedTest for T {
             let world = world(trial, request);
             Test::choices(self, &world)
         };
+        if let Some(defect) = trial.recorder.take_defect() {
+            return Err(TestError::Defect(defect));
+        }
         if let Some(failure) = trial.recorder.take_error() {
             return Err(TestError::Failure(failure));
         }
@@ -453,6 +458,9 @@ impl<T: Test> ErasedTest for T {
             Test::act(self, &mut world, action).map_err(TestError::Failure)?;
         }
         trial.recorder.finish();
+        if let Some(defect) = trial.recorder.take_defect() {
+            return Err(TestError::Defect(defect));
+        }
         if let Some(failure) = trial.recorder.take_error() {
             return Err(TestError::Failure(failure));
         }
@@ -519,6 +527,9 @@ impl<T: Test> ErasedTest for T {
             ranges.push(start..trial.recorder.commands.borrow().len());
         }
         trial.recorder.finish();
+        if let Some(defect) = trial.recorder.take_defect() {
+            return Err(TestError::Defect(defect));
+        }
         if let Some(failure) = trial.recorder.take_error() {
             return Err(TestError::Failure(failure));
         }
@@ -649,9 +660,15 @@ impl<T: Test> ErasedTest for T {
                 let mut world = world(trial, request);
                 Test::reply(self, &mut world, &sent, reply)
             };
+            if let Some(defect) = trial.recorder.take_defect() {
+                return Err(TestError::Defect(defect));
+            }
             if let Err(failure) = called {
                 return Err(TestError::Failure(reply_failure(failure, &sent, &tag)));
             }
+        }
+        if let Some(defect) = trial.recorder.take_defect() {
+            return Err(TestError::Defect(defect));
         }
         if let Some(failure) = trial.recorder.take_error() {
             return Err(TestError::Failure(failure));
@@ -664,6 +681,10 @@ impl<T: Test> ErasedTest for T {
         trial.prepare(request);
         trial.recorder.finish();
         check(self, trial, request)
+    }
+
+    fn check_labels(&self, trial: &dyn Any) -> Vec<tear_protocol::Label> {
+        trial_ref::<T>(trial).recorder.labels.borrow().clone()
     }
 
     fn events(&self, trial: &mut dyn Any) -> Vec<Event> {
@@ -734,10 +755,15 @@ fn world<'a, T: Test>(trial: &'a mut Trial<T>, request: &RequestInfo) -> World<'
 }
 
 fn check<T: Test>(test: &T, trial: &mut Trial<T>, request: &RequestInfo) -> Result<(), TestError> {
+    trial.recorder.begin_check();
     let checked = {
         let world = world(trial, request);
         Test::check(test, &world).map_err(TestError::Failure)
     };
+    trial.recorder.finish_check();
+    if let Some(defect) = trial.recorder.take_defect() {
+        return Err(TestError::Defect(defect));
+    }
     checked?;
     if let Some(failure) = trial.recorder.take_error() {
         return Err(TestError::Failure(failure));

@@ -233,6 +233,7 @@ impl Test for Counter {
             concurrency: None,
             allow_pending: None,
             processes: None,
+            cover: None,
         }
     }
 
@@ -2237,6 +2238,218 @@ fn a_failing_assertion_that_observes_negative_zero_reaches_tear_as_an_assertion(
 }
 
 // ---------------------------------------------------------------------------
+// Check labels (collect) and cover requirements
+// ---------------------------------------------------------------------------
+
+struct CollectTest;
+
+impl Test for CollectTest {
+    type State = ();
+    type Action = Value;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "collect".into(),
+            hosts: vec!["app".into()],
+            cover: Some(vec![tear_host::CoverRequirement {
+                label: "boot".into(),
+                min_percent: 50.0,
+            }]),
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", NullHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Value>> {
+        Vec::new()
+    }
+
+    fn act(&self, _w: &mut World<'_, ()>, _action: Value) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ()>) -> Result<(), Failure> {
+        if w.step == 0 {
+            w.collect("boot");
+            w.collect("boot");
+            w.collect_in("phase", "p");
+        } else {
+            w.collect("after-step");
+        }
+        Ok(())
+    }
+}
+
+struct CollectOutside;
+
+impl Test for CollectOutside {
+    type State = ();
+    type Action = Value;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "outside".into(),
+            hosts: vec!["app".into()],
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", NullHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, w: &World<'_, ()>) -> Vec<Choice<Value>> {
+        w.collect("bad");
+        Vec::new()
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, _action: Value) -> Result<(), Failure> {
+        w.collect("bad");
+        Ok(())
+    }
+}
+
+struct CollectInReply;
+
+impl Test for CollectInReply {
+    type State = ();
+    type Action = Value;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "reply".into(),
+            hosts: vec!["app".into()],
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", NullHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Value>> {
+        Vec::new()
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: Value) -> Result<(), Failure> {
+        w.send("app", action);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, ()>, _sent: &Sent, _reply: Value) -> Result<(), Failure> {
+        w.collect("bad");
+        Ok(())
+    }
+}
+
+#[test]
+fn check_labels_come_back_on_open_and_check_replies() {
+    let input = script(&[
+        (1, open_req(1, "collect", None)),
+        (2, check(T0, Vec::new())),
+        (3, act(T0, Value::Null)),
+        (4, check(T0, Vec::new())),
+        (5, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(CollectTest)], input));
+    let described = result(
+        &decode_all(&serve_with(
+            vec![Box::new(CollectTest)],
+            script(&[(1, Request::Describe)]),
+        ))[0],
+    );
+    assert_eq!(
+        described["tests"][0]["cover"],
+        json!([{ "label": "boot", "minPercent": 50.0 }])
+    );
+    // The open reply carries the boot check's labels, deduplicated.
+    assert_eq!(replies[0].labels.len(), 2);
+    assert_eq!(replies[0].labels[0].tag, "boot");
+    assert_eq!(replies[0].labels[0].category, None);
+    assert_eq!(replies[0].labels[1].tag, "p");
+    assert_eq!(replies[0].labels[1].category.as_deref(), Some("phase"));
+    assert_eq!(replies[1].labels, replies[0].labels);
+    assert_eq!(replies[3].labels.len(), 1);
+    assert_eq!(replies[3].labels[0].tag, "after-step");
+}
+
+#[test]
+fn collect_outside_check_is_a_defect_error() {
+    let input = script(&[
+        (1, open_req(1, "outside", None)),
+        (2, choices(T0)),
+        (3, act(T0, Value::Null)),
+        (4, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(CollectOutside)], input));
+    for reply in [&replies[1], &replies[2]] {
+        let err = error(reply);
+        assert_eq!(err.kind, ErrorKind::Defect);
+        assert_eq!(err.message, "collect is only available in check");
+    }
+
+    let input = script(&[
+        (1, open_req(1, "reply", None)),
+        (2, act(T0, Value::Null)),
+        (3, reply(T0)),
+        (4, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(CollectInReply)], input));
+    let err = error(&replies[2]);
+    assert_eq!(err.kind, ErrorKind::Defect);
+    assert_eq!(err.message, "collect is only available in check");
+}
+
+#[test]
+fn invalid_cover_is_rejected_at_declaration() {
+    struct BadCover;
+    impl Test for BadCover {
+        type State = ();
+        type Action = Value;
+        fn info(&self) -> TestInfo {
+            TestInfo {
+                id: "bad-cover".into(),
+                hosts: vec!["app".into()],
+                cover: Some(vec![
+                    tear_host::CoverRequirement {
+                        label: "x".into(),
+                        min_percent: 1.0,
+                    },
+                    tear_host::CoverRequirement {
+                        label: "x".into(),
+                        min_percent: 2.0,
+                    },
+                ]),
+                ..TestInfo::default()
+            }
+        }
+        fn hosts(&self) -> Hosts {
+            Hosts::new().host("app", NullHost)
+        }
+        fn state(&self) {}
+        fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Value>> {
+            Vec::new()
+        }
+        fn act(&self, _w: &mut World<'_, ()>, _action: Value) -> Result<(), Failure> {
+            Ok(())
+        }
+    }
+    let mut out = Vec::new();
+    let err = serve_tests_on(vec![Box::new(BadCover)], Cursor::new(Vec::new()), &mut out)
+        .expect_err("invalid cover fails to serve");
+    assert!(err.to_string().contains("cover label"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
 // A host whose App is !Send (holds an Rc) still serves on the serving thread
 // ---------------------------------------------------------------------------
 
@@ -2289,6 +2502,7 @@ impl Test for NonSendTest {
             concurrency: None,
             allow_pending: None,
             processes: None,
+            cover: None,
         }
     }
 

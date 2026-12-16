@@ -22,6 +22,7 @@ fn quiet_driver() -> SystemReply {
         id: 0,
         outcome: DriverReplyOutcome::Plain,
         state: None,
+        labels: Vec::new(),
     }))
 }
 
@@ -95,6 +96,7 @@ impl SystemAdapter for Armed {
                     id: 0,
                     outcome: DriverReplyOutcome::Result(raw(&json!({ "choices": choices }))),
                     state: None,
+                    labels: Vec::new(),
                 }))
             }
             SystemNeed::DriverAct { actions, .. } => {
@@ -116,6 +118,7 @@ impl SystemAdapter for Armed {
                     id: 0,
                     outcome: DriverReplyOutcome::Result(raw(&json!({ "commands": commands }))),
                     state: None,
+                    labels: Vec::new(),
                 }))
             }
             SystemNeed::DriverReply { .. } => quiet_driver(),
@@ -145,6 +148,7 @@ impl SystemAdapter for Armed {
                             phase: None,
                         }),
                         state: None,
+                        labels: Vec::new(),
                     }))
                 } else {
                     quiet_driver()

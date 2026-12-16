@@ -690,6 +690,7 @@ fn quiet_driver() -> SystemReply {
         id: 0,
         outcome: DriverReplyOutcome::Plain,
         state: None,
+        labels: Vec::new(),
     }))
 }
 
@@ -724,6 +725,7 @@ impl SystemAdapter for SystemChoices {
                     id: 0,
                     outcome: DriverReplyOutcome::Result(result),
                     state: None,
+                    labels: Vec::new(),
                 }))
             }
             other => panic!("unexpected need {other:?}"),
@@ -1080,6 +1082,7 @@ impl SystemChoicesProbe {
             id: 0,
             outcome: DriverReplyOutcome::Result(single::raw(result)),
             state: None,
+            labels: Vec::new(),
         }))
     }
 }
@@ -1146,6 +1149,7 @@ impl SystemAdapter for SystemChoicesProbe {
                             failure: None,
                         }),
                         state: None,
+                        labels: Vec::new(),
                     }));
                 }
                 let throws = self.throw_at_world_step == Some(world.step)
@@ -1173,6 +1177,7 @@ impl SystemAdapter for SystemChoicesProbe {
                                 }),
                             }),
                             state: None,
+                            labels: Vec::new(),
                         }));
                     }
                     return Ok(SystemAnswer::Driver(DriverReply {
@@ -1185,6 +1190,7 @@ impl SystemAdapter for SystemChoicesProbe {
                             failure: None,
                         }),
                         state: None,
+                        labels: Vec::new(),
                     }));
                 }
                 if self.invalid_at_world_step == Some(world.step) {
@@ -1226,6 +1232,7 @@ impl SystemAdapter for SystemChoicesProbe {
                             phase: None,
                         }),
                         state: None,
+                        labels: Vec::new(),
                     }));
                 }
                 if actions

@@ -40,7 +40,7 @@ import {
   type TestAction,
   type TestInfo,
 } from "@tear/host";
-import type { Delivery, OpenCall, SystemEvent } from "@tear/host/system";
+import { coverRequirementsFromRecord, type CoverRequirement, type Delivery, type OpenCall, type SystemEvent } from "@tear/host/system";
 import { isProcessHost, type Links, type ProcessHost } from "./hosts.ts";
 
 export { env, host, service };
@@ -175,6 +175,13 @@ export interface World<State = undefined, H extends HostMap = HostMap, Sv extend
   emit(name: string, data?: unknown): void;
 }
 
+/** What `check` sees: the world plus `collect`, available only in check. */
+export interface CheckWorld<State = undefined, H extends HostMap = HostMap, Sv extends readonly string[] = readonly string[]>
+  extends World<State, H, Sv> {
+  /** Records a label this check saw, in category "events" unless given. */
+  collect(tag: string, category?: string): void;
+}
+
 /** `S` with every field read-only, one level deep at a time (`check`'s view of the state). */
 export type DeepReadonly<T> = T extends (...args: never[]) => unknown
   ? T
@@ -204,6 +211,8 @@ export interface TestSpec<Act = unknown, State = undefined, H extends HostMap = 
   concurrency?: number;
   /** Sends still pending at the trial's end are OK (else a pending-act failure). */
   allowPending?: boolean;
+  /** Coverage requirements by label, in declaration order. */
+  cover?: Record<string, number>;
   /** Every host the test composes: all local (`host()`) or all process hosts. */
   hosts: H;
   /** The JSON state made at `open`, kept between steps and sent to the test. */
@@ -215,7 +224,7 @@ export interface TestSpec<Act = unknown, State = undefined, H extends HostMap = 
   /** One call per host reply, in completion order; may update `w.state` and assert. */
   reply?(w: World<State, H, Sv>, sent: Sent<ActionOf<H[keyof H]>>, reply: unknown): void | Promise<void>;
   /** Read-only invariants at quiet, after boot and every step. */
-  check?(w: World<DeepReadonly<State>, H, Sv>): void | Promise<void>;
+  check?(w: CheckWorld<DeepReadonly<State>, H, Sv>): void | Promise<void>;
 }
 
 /** A test, as `test()` declares it. */
@@ -230,12 +239,13 @@ export interface Test<Act = unknown, State = undefined, H extends HostMap = Host
   horizonMs?: number;
   concurrency?: number;
   allowPending?: boolean;
+  cover?: Record<string, number>;
   readonly hosts: H;
   state?(): State;
   choices(w: World<State, H, Sv>): Choice<Act>[];
   act?(w: World<State, H, Sv>, action: Act): void | Promise<void>;
   reply?(w: World<State, H, Sv>, sent: Sent, reply: unknown): void | Promise<void>;
-  check?(w: World<DeepReadonly<State>, H, Sv>): void | Promise<void>;
+  check?(w: CheckWorld<DeepReadonly<State>, H, Sv>): void | Promise<void>;
 }
 
 /** Whether `v` is a test made by `test({...})`. */
@@ -253,6 +263,12 @@ export function testInfo(test: Test<any, any, any, any>): TestInfo {
   if (!isLocalTest(test) && test.concurrency !== undefined) {
     throw new Error(`test "${test.id}": concurrency is for local hosts; a system runs one action per step`);
   }
+  let cover: CoverRequirement[] | undefined;
+  if (test.cover !== undefined) {
+    cover = coverRequirementsFromRecord(test.cover, (message) => {
+      throw new Error(`test "${test.id}": ${message}`);
+    });
+  }
   return {
     id: test.id,
     ...(test.description === undefined ? {} : { description: test.description }),
@@ -262,6 +278,7 @@ export function testInfo(test: Test<any, any, any, any>): TestInfo {
     hosts: Object.keys(test.hosts),
     ...(test.concurrency === undefined ? {} : { concurrency: test.concurrency }),
     ...(test.allowPending === undefined ? {} : { allowPending: test.allowPending }),
+    ...(cover === undefined || cover.length === 0 ? {} : { cover }),
     ...(extraProcesses() === 0 ? {} : { processes: 1 + extraProcesses() }),
   };
 }
@@ -356,6 +373,13 @@ export function test<
   if (spec.allowPending !== undefined && typeof spec.allowPending !== "boolean") {
     throw new Error(`${what}: allowPending must be true or false`);
   }
+  let cover: Record<string, number> | undefined;
+  if (spec.cover !== undefined) {
+    coverRequirementsFromRecord(spec.cover, (message) => {
+      throw new Error(`${what}: ${message}`);
+    });
+    cover = { ...spec.cover };
+  }
 
   const hosts = spec.hosts;
   if (typeof hosts !== "object" || hosts === null || Array.isArray(hosts)) {
@@ -404,5 +428,6 @@ export function test<
     kind: "tear-test" as const,
     ...(services === undefined ? {} : { services }),
     ...(links === undefined ? {} : { links }),
+    ...(cover === undefined ? {} : { cover }),
   }) as Test<Act, State, H, Sv>;
 }

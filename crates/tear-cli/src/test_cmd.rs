@@ -556,7 +556,7 @@ impl Opts {
 
     fn batch_config<'a>(
         &'a self,
-        test: &str,
+        test: &TestInfo,
         bug: Option<String>,
         budget: &Budget,
     ) -> CliResult<BatchConfig<'a>> {
@@ -565,7 +565,7 @@ impl Opts {
             .seeds
             .or_else(|| (self.runs == 1).then_some((self.seed, self.seed)));
         Ok(BatchConfig {
-            test: Some(test.to_owned()),
+            test: Some(test.id.clone()),
             seed: self.seed,
             seeds,
             runs: self.runs,
@@ -579,6 +579,7 @@ impl Opts {
             shrink: self.shrink,
             shrink_config: self.shrink_config,
             bug,
+            cover: test.cover.clone().unwrap_or_default(),
             should_stop: budget.should_stop(),
             progress: budget.progress(),
         })
@@ -962,7 +963,7 @@ fn run_linked<L: HostLink>(
     single = single.with_data_dir(data.path());
     opts.validate_token_mode()?;
     let bug = opts.bug_for(test);
-    let cfg = opts.batch_config(&test.id, bug.clone(), budget)?;
+    let cfg = opts.batch_config(test, bug.clone(), budget)?;
     match &opts.mode {
         Mode::Guided => {
             let report = single.run(&cfg);
