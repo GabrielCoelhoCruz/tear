@@ -447,15 +447,26 @@ function rejectBigint(_key: string, value: unknown): unknown {
 /** The `TypeError` JavaScriptCore's `JSON.stringify` throws at a bigint. */
 const JSC_BIGINT_MESSAGE = "JSON.stringify cannot serialize BigInt.";
 
+// Taken at load, so app code running inside `JSON.stringify` can't swap them before an error is read.
+const { getOwnPropertyDescriptor, getPrototypeOf, hasOwn } = Object;
+const TYPE_ERROR = TypeError.prototype;
+
+/** `o`'s own data property `key`, never a getter's result or an inherited `value`. */
+function ownData(o: object, key: PropertyKey): unknown {
+  const d = getOwnPropertyDescriptor(o, key);
+  return d !== undefined && hasOwn(d, "value") ? d.value : undefined;
+}
+
 /**
- * `Error.isError` under Bun, else `undefined`. Both are read without running app code: `Bun` is a
- * non-configurable global, and `isError` is read from its property descriptor. Elsewhere (Node,
- * browsers, workerd) frames keep the replacer: V8 recurses to a different depth without one, and
- * an engine without `Error.isError` can't tell its own errors from a proxy without running traps.
+ * `Error.isError` under Bun, else `undefined`. Only Bun's own global counts (a non-writable,
+ * non-configurable data property), and nothing here runs a getter. Elsewhere (Node, browsers,
+ * workerd) frames keep the replacer: V8 recurses to a different depth without one, and an engine
+ * without `Error.isError` can't tell its own errors from a proxy without running traps.
  */
 const bunIsError = ((): ((e: unknown) => boolean) | undefined => {
-  if (typeof (globalThis as { Bun?: unknown }).Bun !== "object") return undefined;
-  const isError: unknown = Object.getOwnPropertyDescriptor(Error, "isError")?.value;
+  const bun = getOwnPropertyDescriptor(globalThis, "Bun");
+  if (bun === undefined || !hasOwn(bun, "value") || bun.writable || bun.configurable || typeof bun.value !== "object") return undefined;
+  const isError = ownData(Error, "isError");
   return typeof isError === "function" ? (isError as (e: unknown) => boolean) : undefined;
 })();
 
@@ -471,11 +482,7 @@ export function appJson(value: unknown): string {
   try {
     return JSON.stringify(value);
   } catch (e) {
-    if (
-      bunIsError(e) &&
-      Object.getPrototypeOf(e) === TypeError.prototype &&
-      Object.getOwnPropertyDescriptor(e, "message")?.value === JSC_BIGINT_MESSAGE
-    ) {
+    if (bunIsError(e) && getPrototypeOf(e) === TYPE_ERROR && ownData(e as object, "message") === JSC_BIGINT_MESSAGE) {
       throw new ProtocolError(BIGINT);
     }
     throw e;

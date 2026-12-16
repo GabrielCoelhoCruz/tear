@@ -307,6 +307,37 @@ describe("appJson gives the naive bigint-refusing stringify's exact text or erro
     expect(reads).toBe(0);
   });
 
+  test("app code that changes globals while it is encoded can't change how an error is read", () => {
+    // An inherited `value` getter: a descriptor's `value` is read only when it is its own.
+    const accessor = Object.defineProperty(new TypeError(), "message", { get: () => "mine" });
+    Object.defineProperty(Object.prototype, "value", {
+      configurable: true,
+      get() {
+        throw new Error("ran app code");
+      },
+    });
+    try {
+      expect(thrown(throwing(accessor))).toBe(accessor);
+    } finally {
+      delete (Object.prototype as { value?: unknown }).value;
+    }
+    // A getter that swaps the global TypeError before handing over a bigint.
+    const original = globalThis.TypeError;
+    try {
+      const e = thrown({
+        get n() {
+          (globalThis as { TypeError: unknown }).TypeError = class extends Error {};
+          return 1n;
+        },
+      });
+      globalThis.TypeError = original;
+      expect(e).toBeInstanceOf(ProtocolError);
+      expect((e as Error).message).toBe(BIGINT);
+    } finally {
+      globalThis.TypeError = original;
+    }
+  });
+
   test("known difference: an app's own TypeError worded exactly like the engine's bigint error is refused as a bigint", () => {
     // The engine's error carries no mark of where it was thrown, so this one can't be told apart.
     expect(thrown(throwing(new TypeError("JSON.stringify cannot serialize BigInt.")))).toEqual(new ProtocolError(BIGINT));
@@ -338,6 +369,22 @@ describe("appJson gives the naive bigint-refusing stringify's exact text or erro
       "TypeError JSON.stringify cannot serialize BigInt.", // the old replacer's result, unchanged
       `ProtocolError ${BIGINT}`,
     ]);
+  });
+
+  test("on Node, a stand-in `Bun` global neither breaks the import nor turns the fast path on", () => {
+    const protocol = JSON.stringify(new URL("../../src/system/protocol.ts", import.meta.url).pathname);
+    const probe = (setup: string) => {
+      const script = `${setup}
+        const { appJson } = await import(${protocol});
+        try { appJson({ n: 1n }); console.log("sent"); } catch (e) { console.log(e.constructor.name); }
+        try { appJson({ n: Object(1n) }); console.log("sent"); } catch (e) { console.log(e.constructor.name); }`;
+      const run = spawnSync(process.env["TEAR_NODE"] || "node", ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8" });
+      return (run.stdout + run.stderr).trim().split("\n");
+    };
+    // Either way: the old replacer, so a plain bigint is the ProtocolError and a boxed one the engine's TypeError.
+    const old = ["ProtocolError", "TypeError"];
+    expect(probe(`Object.defineProperty(globalThis, "Bun", { get() { throw new Error("touched"); } });`)).toEqual(old);
+    expect(probe(`globalThis.Bun = {}; Error.isError = (e) => e instanceof Error;`)).toEqual(old);
   });
 
   test("a BigInt.prototype.toJSON present while the module loads doesn't change how a bigint is refused later", () => {
