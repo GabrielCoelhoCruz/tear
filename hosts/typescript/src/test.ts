@@ -28,6 +28,7 @@ import {
   emptyLog,
   encodeChunkedFrame,
   encodeSystemReply,
+  unencodable,
 } from "./system/protocol.ts";
 import type { Schedule, ScheduleLog } from "./protocol.ts";
 import type { SchedulerProgress } from "./schedule.ts";
@@ -2094,12 +2095,14 @@ export async function serveTestsOn(
     try {
       return encodeSystemReply(frame);
     } catch (err) {
-      return encodeSystemReply({
-        id,
-        ok: false,
-        error: { kind: "protocol", message: "the reply couldn't be encoded: " + errorMessage(err) },
-        ...fields,
-      });
+      const error = { kind: "protocol", message: unencodable(errorMessage(err)) } as const;
+      try {
+        return encodeSystemReply({ id, ok: false, error, ...fields });
+      } catch {
+        // An event, service reply or decision label the app gave can't be sent either: only the failure goes.
+        const { commands: _, ...bare } = fields;
+        return encodeSystemReply({ id, ok: false, error, ...bare, events: [], decisions: { platform: emptyLog(), runtime: emptyLog() } });
+      }
     }
   };
 

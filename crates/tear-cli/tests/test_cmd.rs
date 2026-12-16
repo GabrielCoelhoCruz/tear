@@ -1763,6 +1763,101 @@ fn a_host_error_shows_its_drivers_cause_and_code_under_the_orms_message() {
     );
 }
 
+/// The fixture's action: an emoji whose high half lands on the app's 6-code-unit cut.
+const CUT_EMOJI: &str = r#"to: "hello👋""#;
+
+#[test]
+fn a_label_cut_inside_an_emoji_is_refused_by_name_not_as_a_malformed_frame() {
+    // `"hello👋".slice(0, 6)` keeps a lone high surrogate: the host refuses the reply and says why.
+    let project = Project::new();
+    assert!(
+        fixtures::LABEL.contains(CUT_EMOJI),
+        "the fixture host changed"
+    );
+    project.install("label.tear.ts", fixtures::LABEL);
+
+    let rep = json(&project.tear(&["test", "label.tear.ts", "--runs", "1"]), 1);
+    assert_eq!(operator(&rep), "error:act", "{rep}");
+    let message = rep["failure"]["kind"]["message"].as_str().unwrap();
+    assert_eq!(
+        message,
+        r#"act (id 5): host error (protocol): the reply couldn't be encoded: the app string at key "label" holds half a character (a lone surrogate) and can't be sent as JSON: "hello\ud83d""#,
+        "the failure must name the cut string, not a malformed frame"
+    );
+}
+
+/// The fixture's send.
+const SEND: &str = "w.hosts.app.send(a);";
+
+/// The fixture app's cut.
+const CUT: &str = "p.label = a.to.slice(0, 6);";
+
+#[test]
+fn an_event_cut_inside_an_emoji_fails_the_step_as_protocol_without_the_event() {
+    // The event is the only cut value; the failure can't carry it, so it goes without it.
+    let project = Project::new();
+    for line in [SEND, CUT] {
+        assert!(fixtures::LABEL.contains(line), "the fixture host changed");
+    }
+    let edited = fixtures::LABEL.replace(CUT, "p.label = a.to;").replace(
+        SEND,
+        r#"w.emit("renamed", { renamedTo: a.to.slice(0, 6) }); w.hosts.app.send(a);"#,
+    );
+    project.install("label.tear.ts", &edited);
+    let rep = json(&project.tear(&["test", "label.tear.ts", "--runs", "1"]), 1);
+    assert_eq!(operator(&rep), "error:act", "{rep}");
+    let message = rep["failure"]["kind"]["message"].as_str().unwrap();
+    assert_eq!(
+        message,
+        r#"act (id 5): host error (protocol): the reply couldn't be encoded: the app string at key "renamedTo" holds half a character (a lone surrogate) and can't be sent as JSON: "hello\ud83d""#
+    );
+}
+
+#[test]
+fn a_service_reply_cut_inside_an_emoji_fails_the_step_as_protocol() {
+    // The service reply is the only cut value; the failure can't carry it, so it goes without it.
+    let project = Project::new();
+    for line in [SEND, CUT, "maxSteps: 1,"] {
+        assert!(fixtures::LABEL.contains(line), "the fixture host changed");
+    }
+    let edited = fixtures::LABEL
+        .replace(CUT, "p.label = a.to;")
+        .replace("maxSteps: 1,", r#"maxSteps: 1, services: ["llm"],"#)
+        .replace(
+            SEND,
+            r#"w.hosts.app.send(a); w.services.llm.reply("llm#1", { kind: "send", text: a.to.slice(0, 6) });"#,
+        );
+    project.install("label.tear.ts", &edited);
+    let rep = json(&project.tear(&["test", "label.tear.ts", "--runs", "1"]), 1);
+    assert_eq!(operator(&rep), "error:act", "{rep}");
+    let message = rep["failure"]["kind"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(r#"act (id 5): host error (protocol): the reply couldn't be encoded: the app string at key "text" holds half a character"#),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_label_with_a_whole_emoji_passes_with_the_emoji_intact() {
+    // The other direction: a well-formed emoji is sent as is, and the test passes.
+    let project = Project::new();
+    assert!(
+        fixtures::LABEL.contains(CUT_EMOJI),
+        "the fixture host changed"
+    );
+    project.install(
+        "label.tear.ts",
+        &fixtures::LABEL.replace(CUT_EMOJI, r#"to: "hi 👋""#),
+    );
+    let rep = json(&project.tear(&["test", "label.tear.ts", "--runs", "1"]), 0);
+    let token = rep["lastReplayToken"].as_str().unwrap();
+    let replay = json(
+        &project.tear(&["test", "label.tear.ts", "--replay", token]),
+        0,
+    );
+    assert_eq!(replay["steps"][0]["reply"]["label"], "hi 👋", "{replay}");
+}
+
 #[test]
 fn a_host_error_without_a_cause_reads_as_before_with_the_same_identity_and_token() {
     // The chain only adds lines: no cause, no change, and the cause never reaches the identity or the tape.

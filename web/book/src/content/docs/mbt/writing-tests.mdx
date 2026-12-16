@@ -341,7 +341,7 @@ The state is optional in both senses:
 
 State is not a second implementation. If you find yourself copying the app's data model into it, ask what an assertion on the app itself could check instead. State is also not persisted: a fresh trial makes a fresh one.
 
-State must be JSON: bigints, `Map`, `Set`, functions, `undefined` inside arrays and cycles fail under the `state` phase, naming the path (`error:state`: `state.held[2] is a Set`). Every step's report shows a `state:` line when the test keeps one, and the viewer's Model pill displays it; with no state, the line and the pill are absent.
+State must be JSON: bigints, `Map`, `Set`, functions, `undefined` inside arrays and cycles fail under the `state` phase, naming the path (`error:state`: `state.held[2] is a Set`). A TypeScript string or key holding half a character (a lone surrogate, as `"hello👋".slice(0, 6)` leaves) can't be sent to tear: when a host's reply, snapshot or state, or the test's own state, holds one, the step fails with a `protocol` error that says so, names the key when there is one and shows the start of the string, not with a malformed frame. Every step's report shows a `state:` line when the test keeps one, and the viewer's Model pill displays it; with no state, the line and the pill are absent.
 
 ## Assertions and identities
 

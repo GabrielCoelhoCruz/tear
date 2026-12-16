@@ -463,7 +463,14 @@ export async function serveDriverOn(
   const reassembler = new FrameReassembler();
   let streamId = 1;
   const send = (reply: DriverReply) => {
-    for (const chunk of encodeChunkedFrame(encodeDriverReply(reply), streamId++)) write(chunk);
+    let frame: string;
+    try {
+      frame = encodeDriverReply(reply);
+    } catch (err) {
+      // A value the test made (a bigint, half a character) can't be sent: the step fails saying so.
+      frame = encodeDriverReply({ id: reply.id, ok: false, error: { kind: "protocol", message: `the reply couldn't be encoded: ${message(err)}` } });
+    }
+    for (const chunk of encodeChunkedFrame(frame, streamId++)) write(chunk);
   };
   for await (const line of lines) {
     if (line.trim() === "") continue;
