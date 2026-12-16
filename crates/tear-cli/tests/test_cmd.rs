@@ -2881,3 +2881,127 @@ export default test({ id: "m", choices: () => [] });
         said(&out)
     );
 }
+
+/// `tear test` with `--concurrency` (`--json` unless `human`), expected to stop as a usage error.
+fn refused_width(project: &Project, args: &[&str], human: bool, says: &str) {
+    let out = if human {
+        project.tear_human(args)
+    } else {
+        project.tear(args)
+    };
+    let text = said(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "{args:?} is a usage error, not a failing test: {text}"
+    );
+    assert!(text.contains(says), "{args:?} must say {says:?}: {text}");
+    assert!(
+        !text.contains("tpbt1_") && !text.contains("replay:"),
+        "{args:?}: a usage error prints no replay token: {text}"
+    );
+}
+
+#[test]
+fn a_concurrency_wider_than_the_test_declares_is_refused_before_any_trial() {
+    // Wider than the test declares, the host refuses the round, and that refusal used to come back
+    // as a failing test with a replay token that "reproduced" it (#206).
+    let project = Project::new();
+    project.install("concurrency.tear.ts", fixtures::CONCURRENCY);
+    project.install("counter.tear.ts", fixtures::COUNTER);
+    assert!(
+        fixtures::CONCURRENCY.contains("concurrency: 2,")
+            && !fixtures::COUNTER.contains("concurrency"),
+        "the fixtures' declared widths changed"
+    );
+
+    let wider = r#"--concurrency 3 is wider than test "concurrency-ts" declares (2)"#;
+    for human in [false, true] {
+        refused_width(
+            &project,
+            &["test", "concurrency.tear.ts", "--concurrency", "3"],
+            human,
+            wider,
+        );
+    }
+    // A bare --concurrency means 3; a test with no `concurrency` takes none.
+    refused_width(
+        &project,
+        &["test", "counter.tear.ts", "--concurrency"],
+        false,
+        r#"--concurrency 3 is wider than test "counter-ts" declares (none)"#,
+    );
+    // Every test a directory finds is checked, and the message names the one that stops the run.
+    refused_width(
+        &project,
+        &["test", "--concurrency", "2"],
+        true,
+        r#"--concurrency 2 is wider than test "counter-ts" declares (none)"#,
+    );
+    // A Rust crate host's tests are checked against what its `describe` says.
+    let manifest = rust_host_manifest();
+    refused_width(
+        &project,
+        &["test", manifest.to_str().unwrap(), "--concurrency", "2"],
+        false,
+        r#"--concurrency 2 is wider than test "rust-counter" declares (none)"#,
+    );
+
+    // A token found at the declared width replays and shrinks at it, and is refused wider.
+    let found = json(
+        &project.tear(&[
+            "test",
+            "concurrency.tear.ts",
+            "--plant-bug",
+            "--concurrency",
+            "2",
+            "--runs",
+            "50",
+        ]),
+        1,
+    );
+    let token = found["failure"]["replayToken"].as_str().unwrap().to_owned();
+    for mode in ["--replay", "--shrink"] {
+        refused_width(
+            &project,
+            &[
+                "test",
+                "concurrency.tear.ts",
+                "--plant-bug",
+                "--concurrency",
+                "3",
+                mode,
+                &token,
+            ],
+            false,
+            wider,
+        );
+    }
+    let replayed = json(
+        &project.tear(&[
+            "test",
+            "concurrency.tear.ts",
+            "--plant-bug",
+            "--concurrency",
+            "2",
+            "--replay",
+            &token,
+        ]),
+        1,
+    );
+    assert_eq!(operator(&replayed), "assert:count-agrees", "{replayed}");
+
+    // At or below the declared width nothing is refused: the check is not a ban on the flag.
+    for (file, width) in [
+        ("concurrency.tear.ts", "2"),
+        ("concurrency.tear.ts", "1"),
+        ("counter.tear.ts", "1"),
+        ("counter.tear.ts", "0"),
+    ] {
+        let run = json(
+            &project.tear(&["test", file, "--concurrency", width, "--runs", "5"]),
+            0,
+        );
+        assert_eq!(run["status"], "pass", "{file} --concurrency {width}: {run}");
+    }
+}
