@@ -1260,14 +1260,19 @@ fn the_hosts_of_a_trial_share_a_directory_kept_across_restart_and_fresh_each_tri
 /// Runs chat/dirs.system.ts (fixtures/systems-host-dirs) with its two hosts named `a` and `b`, as
 /// a person would: its exit code and its output.
 fn run_host_dirs(a: &str, b: &str) -> (i32, String) {
+    run_host_dirs_file("dirs.system.ts", a, b)
+}
+
+/// Runs chat/`file` of fixtures/systems-host-dirs with its two hosts named `a` and `b`.
+fn run_host_dirs_file(file: &str, a: &str, b: &str) -> (i32, String) {
     let p = project_with("systems-host-dirs");
-    let source = std::fs::read_to_string(p.path().join("chat/dirs.system.ts")).unwrap();
+    let source = std::fs::read_to_string(p.path().join("chat").join(file)).unwrap();
     assert!(
         source.contains("reads its own file") && source.contains("process.env[\"A\"]"),
         "the host-dirs fixture changed"
     );
     let out = Command::new(TEAR_BIN)
-        .args(["test", "chat/dirs.system.ts", "--runs", "3"])
+        .args(["test", &format!("chat/{file}"), "--runs", "3"])
         .env("A", a)
         .env("B", b)
         .current_dir(p.path())
@@ -1318,6 +1323,33 @@ fn hosts_that_would_share_a_directory_are_refused_before_the_system_starts() {
             "{a:?} and {b:?}: the system ran:\n{out}"
         );
     }
+}
+
+/// tear refuses the hosts itself, as a bad declaration and not a panic, when the declaration
+/// comes from an `@tear/mbt` that doesn't check (raw.system.ts skips test(), as an older package
+/// would); hosts with directories of their own still run.
+#[test]
+fn tear_refuses_hosts_that_would_share_a_directory_as_an_error_whatever_declared_them() {
+    let (code, out) = run_host_dirs_file("raw.system.ts", "api.v1", "api_v1");
+    assert_eq!(code, 3, "{out}");
+    assert!(
+        out.contains("bad system declaration from ",)
+            && out.contains(
+                ": hosts \"api.v1\" and \"api_v1\" would share the directory <trial>/api_v1"
+            ),
+        "{out}"
+    );
+    assert!(
+        !out.contains("panicked at"),
+        "a panic reached the user:\n{out}"
+    );
+    assert!(
+        !out.contains("reads its own file"),
+        "the system ran:\n{out}"
+    );
+    let (code, out) = run_host_dirs_file("raw.system.ts", "alpha", "beta");
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("PASS test own-data-dirs-raw"), "{out}");
 }
 
 /// The other direction: hosts with directories of their own, even names one `_` apart, still run

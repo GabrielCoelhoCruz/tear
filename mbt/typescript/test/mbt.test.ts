@@ -164,6 +164,10 @@ describe("test()", () => {
     expect(refusal("api.v1", "api_v1")).toThrow(sameDir("api.v1", "api_v1", "api_v1"));
     expect(refusal("a b", "a_b")).toThrow(sameDir("a b", "a_b", "a_b"));
     expect(refusal("x/y", "x_y")).toThrow(sameDir("x/y", "x_y", "x_y"));
+    // A character outside the BMP is one "_", as tear names the directory, not one per UTF-16 unit.
+    expect(refusal("😀", "_")).toThrow(sameDir("😀", "_", "_"));
+    expect(refusal("😀", "🎉")).toThrow(sameDir("😀", "🎉", "_"));
+    expect(refusal("", "a")).toThrow(`test "x": host "": a host needs a name: its directory would be <trial> itself`);
     // One directory on macOS and Windows, refused everywhere so a system runs the same on each.
     expect(refusal("Api", "api")).toThrow(
       `test "x": hosts "Api" and "api" would share a directory: <trial>/Api and <trial>/api are one directory ` +
@@ -177,7 +181,7 @@ describe("test()", () => {
 
   bun("takes process hosts with directories of their own, and local hosts named alike", () => {
     const takes = (hosts: Record<string, unknown>) => test({ id: "x", choices: () => [], hosts } as never).id;
-    for (const names of [["alpha", "beta"], ["a", "a_b"], ["a-b", "a_b"], ["api_v1", "api_v2"], ["shared-a", "sharedb"]]) {
+    for (const names of [["alpha", "beta"], ["a", "a_b"], ["a-b", "a_b"], ["api_v1", "api_v2"], ["shared-a", "sharedb"], ["😀", "__"]]) {
       expect(takes(Object.fromEntries(names.map((n) => [n, remote])))).toBe("x");
     }
     // Local hosts run in the test's own process and get no directory each.

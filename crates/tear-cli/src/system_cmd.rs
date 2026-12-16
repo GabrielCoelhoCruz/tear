@@ -2568,6 +2568,39 @@ mod tests {
         );
     }
 
+    /// The declaration tear reads, whatever `@tear/mbt` wrote it, is refused as an error (not a
+    /// panic in `SystemHosts::new`) when two hosts would keep their files in one directory.
+    #[test]
+    fn hosts_that_would_share_a_directory_are_a_bad_declaration() {
+        let hosts = |a: &str, b: &str| {
+            decl(vec![
+                json!({ "name": a, "nodes": [a] }),
+                json!({ "name": b, "nodes": [b] }),
+            ])
+        };
+        assert_eq!(
+            hosts("api.v1", "api_v1").unwrap_err(),
+            "hosts \"api.v1\" and \"api_v1\" would share the directory <trial>/api_v1: a host's \
+             directory is its name with every character but ASCII letters, digits, '-' and '_' \
+             replaced by '_'; rename one"
+        );
+        assert!(
+            hosts("Api", "api")
+                .unwrap_err()
+                .contains("case-insensitive"),
+            "Api and api"
+        );
+        assert!(
+            hosts("", "a")
+                .unwrap_err()
+                .starts_with("host \"\": a host needs a name"),
+            "an empty name"
+        );
+        for (a, b) in [("alpha", "beta"), ("a", "a_b"), ("a-b", "a_b")] {
+            assert!(hosts(a, b).is_ok(), "{a:?} and {b:?} were refused");
+        }
+    }
+
     #[test]
     fn an_unknown_route_failure_names_the_shapes_a_system_choice_takes() {
         let f = json!({

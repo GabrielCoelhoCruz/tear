@@ -1036,6 +1036,9 @@ mod tests {
             ("a.b", "a b", "a_b"),
             ("x/y", "x_y", "x_y"),
             ("café", "caf_", "caf_"),
+            // One character outside the BMP is one `_`, not one per UTF-16 unit.
+            ("😀", "_", "_"),
+            ("😀", "🎉", "_"),
         ] {
             let why = refusal(&[a, b])
                 .unwrap_or_else(|| panic!("{a:?} and {b:?} share <trial>/{dir}, yet were taken"));
@@ -1094,6 +1097,15 @@ mod tests {
         }
     }
 
+    /// An empty name's directory would be the data root itself, every other host's parent.
+    #[test]
+    fn a_host_with_an_empty_name_is_refused() {
+        assert_eq!(
+            refusal(&["a", ""]).as_deref(),
+            Some("host \"\": a host needs a name: its directory would be <trial> itself")
+        );
+    }
+
     /// The other direction: names whose directories differ, even only by `-` and `_` or by a
     /// suffix, keep directories of their own and still run.
     #[test]
@@ -1107,6 +1119,7 @@ mod tests {
             &["a", "b c"],
             &["shared-a", "shared_b", "sharedc"],
             &["服务器", "a"],
+            &["😀", "__"],
         ] {
             assert_eq!(refusal(names), None, "{names:?} were refused");
             let hosts = SystemHosts::new(
