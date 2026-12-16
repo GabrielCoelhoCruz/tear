@@ -237,8 +237,8 @@ async function main(): Promise<void> {
   let runnerFilter: string | null = null;
   let familyFilter: Family | null = null;
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--runner" && args[i + 1]) runnerFilter = args[++i];
-    else if (args[i] === "--family" && args[i + 1]) familyFilter = args[++i] as Family;
+    if (args[i] === "--runner" && i + 1 < args.length) runnerFilter = args[++i];
+    else if (args[i] === "--family" && i + 1 < args.length) familyFilter = args[++i] as Family;
   }
   if (familyFilter !== null && !FAMILIES.includes(familyFilter)) usageError("--family", familyFilter, FAMILIES);
 
@@ -256,7 +256,7 @@ async function main(): Promise<void> {
     version: number;
     runners: RunnerConfig[];
   };
-  const runners = runnersCfg.runners.filter((r) => !runnerFilter || r.id === runnerFilter);
+  const runners = runnersCfg.runners.filter((r) => runnerFilter === null || r.id === runnerFilter);
   if (runnerFilter !== null && runners.length === 0) {
     usageError("--runner", runnerFilter, runnersCfg.runners.map((r) => r.id));
   }
