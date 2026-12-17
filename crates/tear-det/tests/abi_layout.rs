@@ -191,12 +191,12 @@ fn tear_shm_sync_trial_clears_dead_root() {
     let path = shm.path().to_path_buf();
 
     // A real pid that has already exited, recorded as the previous root.
-    let mut exited = std::process::Command::new("/bin/true")
+    let mut exited = std::process::Command::new("true")
         .spawn()
         .expect("spawn short-lived child");
     let dead_root_pid = exited.id();
     let status = exited.wait().expect("wait short-lived child");
-    assert!(status.success(), "/bin/true must exit successfully");
+    assert!(status.success(), "true must exit successfully");
 
     write_u64_at(
         &path,

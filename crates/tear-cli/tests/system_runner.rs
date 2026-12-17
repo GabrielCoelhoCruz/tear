@@ -2471,6 +2471,8 @@ fn a_host_started_through_a_sh_script_fails_at_open_on_macos() {
             .args(extra)
             .current_dir(p.path())
             .env("TEAR_NODE", node)
+            // SIP disabled keeps DYLD_* through /bin/sh; the shim then strips it itself.
+            .env("TEAR_SIMULATE_SIP_SHELL_STRIP", "1")
             .env_remove("TEAR_DET");
         if let Some(det) = det {
             cmd.env("TEAR_DET", det);
@@ -2517,6 +2519,7 @@ fn a_host_started_through_a_sh_script_fails_at_open_on_macos() {
         .args(["--json", "test", "chat/chat.system.ts", "--runs", "1"])
         .current_dir(p.path())
         .env("TEAR_BUN", &bun_script)
+        .env("TEAR_SIMULATE_SIP_SHELL_STRIP", "1")
         .env_remove("TEAR_DET")
         .output()
         .unwrap();

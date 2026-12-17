@@ -356,6 +356,41 @@ static bool dyld_inserted_this_shim(void) {
     return false;
 }
 
+/* With TEAR_SIMULATE_SIP_SHELL_STRIP set, an image under a SIP-protected path that loaded the
+ * shim anyway (a Mac with SIP disabled) acts as SIP would have made it: no DYLD_* in its
+ * environment, no claim, no hooks, so what it execs runs without the shim, as with SIP on. */
+static bool is_sip_protected_path(const char *p) {
+    static const char *const prefixes[] = {"/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/",
+                                           "/usr/libexec/", "/System/"};
+    for (size_t i = 0; i < sizeof prefixes / sizeof prefixes[0]; i++) {
+        if (!strncmp(p, prefixes[i], strlen(prefixes[i]))) return true;
+    }
+    return false;
+}
+
+static void simulate_sip_strip_of_this_image(void) {
+    if (!getenv("TEAR_SIMULATE_SIP_SHELL_STRIP")) return;
+    char exe[PATH_MAX], exe_real[PATH_MAX];
+    uint32_t size = sizeof exe;
+    if (_NSGetExecutablePath(exe, &size) != 0) return;
+    if (!is_sip_protected_path(realpath(exe, exe_real) ? exe_real : exe)) return;
+    char **env = *_NSGetEnviron();
+    for (size_t i = 0; env && env[i];) {
+        if (!strncmp(env[i], "DYLD_", 5)) {
+            char name[256];
+            const char *eq = strchr(env[i], '=');
+            size_t n = eq ? (size_t)(eq - env[i]) : strlen(env[i]);
+            if (n >= sizeof name) n = sizeof name - 1;
+            memcpy(name, env[i], n);
+            name[n] = '\0';
+            unsetenv(name);
+            continue; /* unsetenv shifted the entries down */
+        }
+        i++;
+    }
+    g_off_all = true;
+}
+
 /* tear_shm_t.shim_pid: the first image launched with the shim claims the page with its pid. */
 static void shim_claim_page(void) {
     if (!dyld_inserted_this_shim()) return;
@@ -397,6 +432,8 @@ static void tear_init_once(void) {
     if (dladdr((const void *)&tear_init_once, &dli) && dli.dli_fname) {
         strlcpy(g_dylib_path, dli.dli_fname, sizeof g_dylib_path);
     }
+
+    simulate_sip_strip_of_this_image();
 
     const char *shm_path = getenv("TEAR_SHM_PATH");
     if (shm_path && shm_path[0]) {

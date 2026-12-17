@@ -40,7 +40,10 @@ fn started_and_claimed(
     } else {
         det.build_command(program, args)
     };
-    cmd.stdout(Stdio::null());
+    // On a Mac with SIP disabled, /bin/sh and /usr/bin/env keep DYLD_*: the shim then strips it
+    // from a protected image itself, so these cases behave the same with SIP on or off.
+    cmd.stdout(Stdio::null())
+        .env("TEAR_SIMULATE_SIP_SHELL_STRIP", "1");
     tweak(&mut cmd);
     let mut child = cmd.spawn().expect("spawn");
     let pid = child.id();
