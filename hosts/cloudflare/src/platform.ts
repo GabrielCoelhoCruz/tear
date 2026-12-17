@@ -92,7 +92,7 @@ import {
   gateOpen,
   makeState,
 } from "./state.ts";
-import { DoStore, StorageFile, storagePath } from "./storage.ts";
+import { DoStore, StorageFile, storageDir, storagePath } from "./storage.ts";
 import { TearWebSocket, WebSocketRequestResponsePair, frameData, installPlatformGlobals, uninstallPlatformGlobals, webSocketOf } from "./websocket.ts";
 import { Wire, bytesOf } from "./wire.ts";
 import { type WranglerConfig, loadWrangler } from "./wrangler.ts";
@@ -592,11 +592,24 @@ export class CloudflarePlatform implements PlatformAdapter {
     const root = join(t.req.dataDir, "do");
     if (!existsSync(root)) return;
     for (const b of this.wrangler.durableObjects) {
-      const dir = join(root, b.className);
+      const dir = storageDir(t.req.dataDir, b.className);
       if (!existsSync(dir)) continue;
-      for (const file of readdirSync(dir).sort()) {
-        if (!file.endsWith(".sqlite")) continue;
-        const objectName = decodeURIComponent(file.slice(0, -".sqlite".length));
+      // A file is named by a hash (storagePath); its object's name is inside it (createDo). Objects
+      // come back in the order of the file names older versions wrote, so a restart reports its
+      // nodes as before.
+      const legacyFile = (name: string) => `${encodeURIComponent(name)}.sqlite`;
+      const objectNames = readdirSync(dir)
+        .filter((file) => file.endsWith(".sqlite"))
+        .flatMap(
+          (file) =>
+            new StorageFile(join(dir, file)).sql<{ value: string | null }>`select coalesce(
+              (select value from _tear_meta where key = 'object'),
+              (select value from _tear_meta where key = 'name'),
+              (select value from _tear_meta where key = 'id')) as value`,
+        )
+        .flatMap((row) => (row.value === null ? [] : [row.value]))
+        .sort((x, y) => (legacyFile(x) < legacyFile(y) ? -1 : 1));
+      for (const objectName of objectNames) {
         const node = `do:${b.className}/${objectName}`;
         if (t.dos.has(node)) continue;
         const d = this.createDo(t, b.className, objectName, node, null);
@@ -1277,6 +1290,10 @@ export class CloudflarePlatform implements PlatformAdapter {
         store.meta("jurisdiction") ?? undefined,
       );
     if (store.meta("id") === null) {
+      // The node's object name, for a restarted host, only where `name` or `id` doesn't already hold
+      // it (an id from idFromString that reached a named node): every write shows in the object's
+      // own `total_changes()` and `last_insert_rowid()`.
+      if (objectName !== (known.name ?? known.toString())) store.setMeta("object", objectName);
       store.setMeta("id", known.toString());
       if (known.name !== undefined) store.setMeta("name", known.name);
       if (known.jurisdiction !== undefined) store.setMeta("jurisdiction", known.jurisdiction);

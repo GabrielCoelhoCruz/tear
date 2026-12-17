@@ -214,6 +214,15 @@ pub fn command(args: &[String], flags: &GlobalFlags) -> CliResult<Outcome> {
         return Err(CliError::new("--listen takes one test"));
     }
     check_mode_flags(&opts, matches!(plans[0].kind, PlanKind::System(_)))?;
+    for plan in &plans {
+        if let PlanKind::Ts { test, .. }
+        | PlanKind::Crate { test, .. }
+        | PlanKind::Host { test, .. }
+        | PlanKind::Listen { test } = &plan.kind
+        {
+            check_width(&opts, test)?;
+        }
+    }
     if opts.record.is_some() && plans.len() != 1 {
         return Err(CliError::new(format!(
             "--record records one trial, but {} tests matched: name one with --test (--runs picks its trials, not the test)",
@@ -556,7 +565,7 @@ impl Opts {
 
     fn batch_config<'a>(
         &'a self,
-        test: &str,
+        test: &TestInfo,
         bug: Option<String>,
         budget: &Budget,
     ) -> CliResult<BatchConfig<'a>> {
@@ -565,7 +574,7 @@ impl Opts {
             .seeds
             .or_else(|| (self.runs == 1).then_some((self.seed, self.seed)));
         Ok(BatchConfig {
-            test: Some(test.to_owned()),
+            test: Some(test.id.clone()),
             seed: self.seed,
             seeds,
             runs: self.runs,
@@ -579,6 +588,7 @@ impl Opts {
             shrink: self.shrink,
             shrink_config: self.shrink_config,
             bug,
+            cover: test.cover.clone().unwrap_or_default(),
             should_stop: budget.should_stop(),
             progress: budget.progress(),
         })
@@ -803,6 +813,25 @@ fn check_mode_flags(opts: &Opts, is_system: bool) -> CliResult<()> {
     Ok(())
 }
 
+/// `--concurrency` wider than the test declares is refused once `describe` has said what it
+/// declares, before any trial: the host would refuse every such round, and that is not the app
+/// failing.
+fn check_width(opts: &Opts, test: &TestInfo) -> CliResult<()> {
+    if opts.rounds < 2 {
+        return Ok(());
+    }
+    let declared = test.concurrency.map(|n| n as usize);
+    if declared.is_some_and(|n| n >= opts.rounds) {
+        return Ok(());
+    }
+    Err(CliError::new(format!(
+        "--concurrency {} is wider than test {:?} declares ({})",
+        opts.rounds,
+        test.id,
+        declared.map_or_else(|| "none".to_owned(), |n| n.to_string())
+    )))
+}
+
 fn run_plan(plan: &Plan, opts: &Opts, one: bool, budget: &Budget) -> CliResult<Outcome> {
     let budget = if one {
         budget.clone()
@@ -920,6 +949,7 @@ fn run_dialed_in(filters: &[String], opts: &Opts, budget: &Budget) -> CliResult<
             )));
         }
     };
+    check_width(opts, &test)?;
     let plan = Plan {
         id: test.id.clone(),
         // The address it bound, not `--listen`'s value: a `127.0.0.1:0` run's report and replay
@@ -962,7 +992,7 @@ fn run_linked<L: HostLink>(
     single = single.with_data_dir(data.path());
     opts.validate_token_mode()?;
     let bug = opts.bug_for(test);
-    let cfg = opts.batch_config(&test.id, bug.clone(), budget)?;
+    let cfg = opts.batch_config(test, bug.clone(), budget)?;
     match &opts.mode {
         Mode::Guided => {
             let report = single.run(&cfg);

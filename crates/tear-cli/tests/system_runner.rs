@@ -1783,6 +1783,8 @@ fn batch_fields(r: &Value) -> Value {
         "maskedBugs": r["maskedBugs"],
         "lastToken": r["lastToken"],
         "failure": r["failure"],
+        "actions": r["actions"],
+        "actionsDropped": r["actionsDropped"],
     })
 }
 
@@ -1808,6 +1810,10 @@ fn jobs_run_a_passing_batchs_trials_on_workers_reporting_what_one_worker_does() 
     assert_eq!((code, one["status"].as_str()), (0, Some("pass")), "{one}");
     assert_eq!(one["jobs"], 1u64, "{one}");
     assert_eq!(one["runs"], 6u64);
+    assert!(
+        one["actions"].as_array().is_some_and(|a| !a.is_empty()),
+        "system explore reports actions: {one}"
+    );
     let (_, jobs1) = run(&["--jobs", "1"]);
     assert_eq!(jobs1["jobs"], 1u64);
     let (code, three) = run(&["--jobs", "3"]);

@@ -35,6 +35,17 @@ fn run_tear_env(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     command.output().unwrap()
 }
 
+fn run_tear_human_env(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(tear_bin());
+    command.args(args).current_dir(cwd);
+    for (k, v) in env {
+        command.env(k, v);
+    }
+    command.output().unwrap()
+}
+
+const LABEL_TESTS: &[(&str, &str)] = &[("RUST_LABEL_TESTS", "1")];
+
 fn operator(rep: &Value) -> &str {
     rep["failure"]["origin"]["operator"].as_str().unwrap_or("")
 }
@@ -1222,14 +1233,60 @@ fn a_rust_crate_is_rebuilt_after_a_path_dependency_edit_and_reused_when_unchange
 #[test]
 fn a_rerun_if_changed_dot_host_is_not_rebuilt_when_unchanged() {
     let project = rust_host_with_a_path_dependency();
+    let target = project.path().join("host/target");
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &target, ".");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rerun_if_changed_dot_host_with_a_symlinked_target_dir_is_not_rebuilt_when_unchanged() {
+    let project = rust_host_with_a_path_dependency();
+    // `CARGO_TARGET_DIR` reached through a symlink, as `/tmp` and `/var` are on macOS: tear
+    // reads the crate from its real path, so the target dir must be compared the same way.
+    let link = project.path().join("link");
+    std::os::unix::fs::symlink(project.path(), &link).unwrap();
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &link.join("host/target"), ".");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rerun_if_changed_dot_host_whose_target_dir_is_a_symlink_is_not_rebuilt_when_unchanged() {
+    let project = rust_host_with_a_path_dependency();
+    // `target` itself a symlink to a build cache in the crate, named by its canonical path so
+    // only the link is in play.
+    let host = std::fs::canonicalize(project.path().join("host")).unwrap();
+    let cache = host.join("build-cache");
+    std::fs::create_dir(&cache).unwrap();
+    let target = host.join("target");
+    std::os::unix::fs::symlink(&cache, &target).unwrap();
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &target, ".");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rerun_if_changed_target_host_with_a_symlinked_parent_is_not_rebuilt_when_unchanged() {
+    let project = rust_host_with_a_path_dependency();
+    // The build script names the target dir itself, which cargo lists by the crate's real
+    // path, while `CARGO_TARGET_DIR` reaches it through a symlinked parent.
+    let link = project.path().join("link");
+    std::os::unix::fs::symlink(project.path(), &link).unwrap();
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &link.join("host/target"), "target");
+}
+
+/// Runs the host whose build script prints `cargo:rerun-if-changed=<listed>` three times
+/// against `target`: unchanged it is reused, and after an edit the new code is tested.
+fn assert_a_rerun_if_changed_host_is_not_rebuilt(
+    project: &tempfile::TempDir,
+    target: &Path,
+    listed: &str,
+) {
     std::fs::write(
         project.path().join("host/build.rs"),
-        "fn main() {\n    println!(\"cargo:rerun-if-changed=.\");\n}\n",
+        format!("fn main() {{\n    println!(\"cargo:rerun-if-changed={listed}\");\n}}\n"),
     )
     .unwrap();
     let manifest = project.path().join("host/Cargo.toml");
     let manifest = manifest.to_str().unwrap().to_owned();
-    let target = project.path().join("host/target");
     let bin = target.join("debug").join(format!(
         "tear-cli-test-host{}",
         std::env::consts::EXE_SUFFIX
@@ -1238,7 +1295,7 @@ fn a_rerun_if_changed_dot_host_is_not_rebuilt_when_unchanged() {
         Command::new(tear_bin())
             .args(["--json", "test", &manifest, "--runs", "3"])
             .current_dir(project.path())
-            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_TARGET_DIR", target)
             .output()
             .unwrap()
     };
@@ -1247,7 +1304,7 @@ fn a_rerun_if_changed_dot_host_is_not_rebuilt_when_unchanged() {
     assert_eq!(first["status"], "pass", "{first}");
     let built = std::fs::metadata(&bin).unwrap().modified().unwrap();
 
-    // The build script names the crate root, which contains `target/`: the files cargo writes
+    // The build script names the target dir or a directory holding it: the files cargo writes
     // there after linking must not make the binary stale.
     let again = run();
     json(&again, 0);
@@ -1261,6 +1318,17 @@ fn a_rerun_if_changed_dot_host_is_not_rebuilt_when_unchanged() {
         built,
         "nothing changed, so the binary must not be rebuilt"
     );
+
+    // The app's step changes: the next run must test the new code, not the old binary.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(
+        project.path().join("rust-host-step/src/lib.rs"),
+        "pub const STEP: u64 = 2;\n",
+    )
+    .unwrap();
+    let changed = json(&run(), 1);
+    assert_eq!(operator(&changed), "assert:count-agrees", "{changed}");
+    assert_eq!(changed["failure"]["kind"]["phase"], "check", "{changed}");
 }
 
 #[test]
@@ -1929,6 +1997,917 @@ fn a_host_error_without_a_cause_reads_as_before_with_the_same_identity_and_token
 }
 
 #[test]
+fn a_label_free_run_keeps_the_report_shape_without_label_fields() {
+    let project = Project::new();
+    project.install("counter.tear.ts", fixtures::COUNTER);
+    let rep = json(
+        &project.tear(&["test", "counter.tear.ts", "--runs", "3", "--seed", "1"]),
+        0,
+    );
+    for field in ["labels", "labelsDropped", "coverage", "coverageFailure"] {
+        assert!(rep.get(field).is_none(), "{field} appeared: {rep}");
+    }
+    let human = project.tear_human(&["test", "counter.tear.ts", "--runs", "3", "--seed", "1"]);
+    assert_eq!(human.status.code(), Some(0), "{}", said(&human));
+    let text = said(&human);
+    assert!(!text.contains("labels ("), "{text}");
+    assert!(!text.contains("coverage:"), "{text}");
+}
+
+#[test]
+fn explore_reports_actions_offered_and_never_chosen() {
+    const ACTIONS: &str = r#"import { assert, choice, host, test } from "@tear/mbt";
+
+type Act = { op: "Inc" } | { op: "Skip" };
+class Counter {
+  count = 0;
+}
+
+const app = host<Counter, Act, { count: number }, { count: number }>({
+  open: () => new Counter(),
+  act(counter, action) {
+    if (action.op === "Inc") counter.count += 1;
+    return { count: counter.count };
+  },
+  observe: (counter) => ({ count: counter.count }),
+});
+
+export default test<Act, { count: number }, { app: typeof app }>({
+  id: "actions-never",
+  maxSteps: 3,
+  hosts: { app },
+  state: () => ({ count: 0 }),
+  choices: () => [choice({ op: "Inc" as const }), choice<Act>({ op: "Skip" })],
+  act(w, action) {
+    if (action.op === "Inc") w.state.count += 1;
+    w.hosts.app.send(action);
+  },
+  check(w) {
+    assert(w.snapshots.app.count === w.state.count, "count-agrees");
+  },
+});
+"#;
+    let project = Project::new();
+    project.install("actions.tear.ts", ACTIONS);
+    let args = [
+        "test",
+        "actions.tear.ts",
+        "--runs",
+        "2",
+        "--seed",
+        "1",
+        "--max-steps",
+        "3",
+        "--weight",
+        "Skip=0",
+    ];
+    let rep = json(&project.tear(&args), 0);
+    assert_eq!(rep["status"], "pass", "{rep}");
+    assert_eq!(
+        rep["actions"],
+        json!([
+            { "tag": "Inc", "offered": 6, "chosen": 6, "trials": 2 },
+            { "tag": "Skip", "offered": 6, "chosen": 0, "trials": 0 },
+        ]),
+        "{rep}"
+    );
+    assert!(rep.get("actionsDropped").is_none(), "{rep}");
+
+    let human = project.tear_human(&args);
+    assert_eq!(human.status.code(), Some(0), "{}", said(&human));
+    let text = said(&human);
+    assert!(
+        text.contains("  actions never chosen: Skip (offered 6 steps)"),
+        "{text}"
+    );
+
+    let token = rep["lastReplayToken"].as_str().expect("a token");
+    let replay = json(
+        &project.tear(&["test", "actions.tear.ts", "--replay", token]),
+        0,
+    );
+    assert_eq!(replay["status"], "pass", "{replay}");
+    assert!(replay.get("actions").is_none(), "{replay}");
+
+    let seeds = json(
+        &project.tear(&[
+            "test",
+            "actions.tear.ts",
+            "--seeds",
+            "1..2",
+            "--runs",
+            "1",
+            "--max-steps",
+            "2",
+            "--weight",
+            "Skip=0",
+        ]),
+        0,
+    );
+    assert_eq!(
+        seeds["actions"],
+        json!([
+            { "tag": "Inc", "offered": 4, "chosen": 4, "trials": 2 },
+            { "tag": "Skip", "offered": 4, "chosen": 0, "trials": 0 },
+        ]),
+        "{seeds}"
+    );
+}
+
+#[test]
+fn rust_labels_report_labels_witnesses_boot_labels_and_replay_without_an_aggregate() {
+    let root = repo_root();
+    let manifest = rust_host_manifest();
+    let manifest = manifest.to_str().unwrap();
+    let rep = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-labels",
+                "--runs",
+                "20",
+                "--seed",
+                "3",
+            ],
+            LABEL_TESTS,
+        ),
+        0,
+    );
+    assert_eq!(rep["status"], "pass", "{rep}");
+    assert!(rep.get("labelsDropped").is_none(), "{rep}");
+    assert!(rep.get("coverage").is_none(), "{rep}");
+    assert!(rep.get("coverageFailure").is_none(), "{rep}");
+    let labels = rep["labels"].as_array().expect("labels");
+    assert!(!labels.is_empty(), "{rep}");
+
+    let all = labels.iter().find(|l| l["tag"] == "all").expect("all");
+    assert_eq!(all["trials"], 20, "{all}");
+    assert_eq!(all["percent"], 100.0, "{all}");
+    assert!(all["steps"].as_u64().unwrap() >= 20, "{all}");
+    assert!(all.get("category").is_none(), "{all}");
+    let witness = all["witness"].as_object().expect("witness");
+    assert!(
+        witness["replayToken"]
+            .as_str()
+            .unwrap()
+            .starts_with("tpbt1_"),
+        "{all}"
+    );
+    assert!(witness["step"].is_null(), "{all}");
+    assert!(witness["seed"].is_string(), "{all}");
+    assert!(witness["runIndex"].is_u64(), "{all}");
+
+    let after = labels
+        .iter()
+        .find(|l| l["tag"] == "after-step")
+        .expect("after-step");
+    assert_eq!(after["witness"]["step"], 0, "{after}");
+    let phase = labels
+        .iter()
+        .find(|l| l["tag"] == "step-phase")
+        .expect("step-phase");
+    assert_eq!(phase["category"], "phase", "{phase}");
+
+    // The after-step witness replays and shows the label on its last step; per-step labels
+    // replace the aggregate.
+    let after_token = after["witness"]["replayToken"].as_str().unwrap();
+    let replay = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-labels",
+                "--replay",
+                after_token,
+            ],
+            LABEL_TESTS,
+        ),
+        0,
+    );
+    assert_eq!(replay["status"], "pass", "{replay}");
+    assert!(replay.get("labels").is_none(), "{replay}");
+    assert!(replay.get("coverage").is_none(), "{replay}");
+    assert!(replay.get("coverageFailure").is_none(), "{replay}");
+    let steps = replay["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 1, "{replay}");
+    let step_labels = steps[0]["labels"].as_array().expect("step labels");
+    assert!(
+        step_labels.iter().any(|l| l["tag"] == "after-step"),
+        "{replay}"
+    );
+    let boot = replay["bootLabels"].as_array().expect("bootLabels");
+    let boot_open = boot.iter().find(|l| l["tag"] == "boot-open").unwrap();
+    assert!(boot_open.get("category").is_none(), "{boot_open}");
+    assert!(
+        boot.iter()
+            .any(|l| l["tag"] == "boot-phase" && l["category"] == "phase"),
+        "{boot:?}"
+    );
+    let human_replay = run_tear_human_env(
+        &root,
+        &[
+            "test",
+            manifest,
+            "--test",
+            "rust-labels",
+            "--replay",
+            after_token,
+        ],
+        LABEL_TESTS,
+    );
+    assert_eq!(
+        human_replay.status.code(),
+        Some(0),
+        "{}",
+        said(&human_replay)
+    );
+    let text = said(&human_replay);
+    assert!(
+        text.lines().any(|l| l.trim_start().starts_with("labels:")
+            && l.contains("after-step")
+            && l.contains("phase/step-phase")),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|l| l.starts_with("  boot labels:")
+            && l.contains("boot-open")
+            && l.contains("phase/boot-phase")),
+        "{text}"
+    );
+
+    // The boot witness is a zero-step token whose replay keeps the boot labels.
+    let all_token = all["witness"]["replayToken"].as_str().unwrap();
+    let boot_replay = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-labels",
+                "--replay",
+                all_token,
+            ],
+            LABEL_TESTS,
+        ),
+        0,
+    );
+    assert_eq!(boot_replay["totalSteps"], 0, "{boot_replay}");
+    assert_eq!(boot_replay["steps"], json!([]), "{boot_replay}");
+    assert!(
+        boot_replay["bootLabels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["tag"] == "all"),
+        "{boot_replay}"
+    );
+
+    // The human summary lists labels in passing-trial counts and the 1-based witness step.
+    let human = run_tear_human_env(
+        &root,
+        &[
+            "test",
+            manifest,
+            "--test",
+            "rust-labels",
+            "--runs",
+            "4",
+            "--seed",
+            "3",
+        ],
+        LABEL_TESTS,
+    );
+    assert_eq!(human.status.code(), Some(0), "{}", said(&human));
+    let text = said(&human);
+    assert!(text.contains("labels (4 passing trials):"), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.contains("all") && l.contains("witness: tear test ")),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.contains("after-step") && l.contains("(step 1)")),
+        "{text}"
+    );
+}
+
+#[test]
+fn rust_label_cover_meets_fails_without_extension_and_evaluates_a_time_budget() {
+    let root = repo_root();
+    let manifest = rust_host_manifest();
+    let manifest = manifest.to_str().unwrap();
+
+    let met = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-label-cover",
+                "--runs",
+                "3",
+                "--seed",
+                "1",
+            ],
+            LABEL_TESTS,
+        ),
+        0,
+    );
+    assert_eq!(met["status"], "pass", "{met}");
+    assert_eq!(met["runs"], 3, "{met}");
+    assert!(met.get("coverageFailure").is_none(), "{met}");
+    let coverage = met["coverage"].as_array().expect("coverage");
+    assert_eq!(coverage.len(), 1, "{met}");
+    assert_eq!(coverage[0]["label"], "all", "{met}");
+    assert_eq!(coverage[0]["minPercent"], 0.0, "{met}");
+    assert_eq!(coverage[0]["trials"], 3, "{met}");
+    assert_eq!(coverage[0]["percent"], 100.0, "{met}");
+    assert_eq!(coverage[0]["status"], "met", "{met}");
+    assert!(met["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["tag"] == "all" && l["trials"] == 3));
+
+    let met_human = run_tear_human_env(
+        &root,
+        &[
+            "test",
+            manifest,
+            "--test",
+            "rust-label-cover",
+            "--runs",
+            "3",
+            "--seed",
+            "1",
+        ],
+        LABEL_TESTS,
+    );
+    assert_eq!(met_human.status.code(), Some(0), "{}", said(&met_human));
+    let text = said(&met_human);
+    assert!(text.contains("labels (3 passing trials):"), "{text}");
+    assert!(text.contains("coverage: PASS all"), "{text}");
+
+    let fail_args = [
+        "test",
+        manifest,
+        "--test",
+        "rust-label-cover-fail",
+        "--runs",
+        "2",
+        "--seed",
+        "1",
+    ];
+    let failed = run_tear_env(&root, &fail_args, LABEL_TESTS);
+    let rep = json(&failed, 1);
+    assert_eq!(rep["status"], "fail", "{rep}");
+    let cf = &rep["coverageFailure"];
+    assert_eq!(cf["verdict"], "insufficientCoverage", "{rep}");
+    assert!(
+        cf["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("coverage not met after 2 passing trials:"),
+        "{rep}"
+    );
+    assert!(cf.get("replayToken").is_none(), "{rep}");
+    assert_eq!(rep["coverage"][0]["status"], "insufficient", "{rep}");
+    assert_eq!(rep["coverage"][0]["trials"], 0, "{rep}");
+    let fail_human = run_tear_human_env(&root, &fail_args, LABEL_TESTS);
+    assert_eq!(fail_human.status.code(), Some(1), "{}", said(&fail_human));
+    let text = said(&fail_human);
+    assert!(
+        text.lines().next().is_some_and(
+            |l| l.contains("FAIL") && l.contains("coverage not met after 2 passing trials:")
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("coverage: FAIL never 0.0% < 99% (insufficient)"),
+        "{text}"
+    );
+
+    // Cover is never evaluated on --replay or --shrink, even with a failing requirement.
+    let token = rep["lastReplayToken"].as_str().unwrap();
+    let replay = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-label-cover-fail",
+                "--replay",
+                token,
+            ],
+            LABEL_TESTS,
+        ),
+        0,
+    );
+    assert_eq!(replay["status"], "pass", "{replay}");
+    assert!(replay.get("coverage").is_none(), "{replay}");
+    assert!(replay.get("coverageFailure").is_none(), "{replay}");
+    assert!(replay.get("labels").is_none(), "{replay}");
+    let shrink = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-label-cover-fail",
+                "--shrink",
+                token,
+            ],
+            LABEL_TESTS,
+        ),
+        2,
+    );
+    assert_eq!(shrink["status"], "passed", "{shrink}");
+    assert!(shrink.get("coverage").is_none(), "{shrink}");
+    assert!(shrink.get("coverageFailure").is_none(), "{shrink}");
+
+    // Cover never extends the declared run count: one run is all that executes.
+    let capped = run_tear_env(
+        &root,
+        &[
+            "test",
+            manifest,
+            "--test",
+            "rust-label-cover-cap",
+            "--runs",
+            "1",
+            "--seed",
+            "1",
+        ],
+        LABEL_TESTS,
+    );
+    let rep = json(&capped, 1);
+    assert_eq!(rep["runs"], 1, "{rep}");
+    assert_eq!(rep["coverage"][0]["status"], "insufficient", "{rep}");
+    assert_eq!(rep["coverage"][0]["trials"], 0, "{rep}");
+    assert_eq!(
+        rep["coverageFailure"]["verdict"], "insufficientCoverage",
+        "{rep}"
+    );
+    assert_eq!(
+        rep["coverageFailure"]["message"],
+        "coverage not met after 1 passing trials: never in 0.0% of trials, needs 5% (never hit)",
+        "{rep}"
+    );
+
+    // Build the fixture without a time budget, then run the slow first trial through --host
+    // so the budget starts right before the run.
+    let built = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-label-toggle",
+                "--runs",
+                "1",
+            ],
+            LABEL_TESTS,
+        ),
+        0,
+    );
+    assert_eq!(built["status"], "pass", "{built}");
+    let bin = rust_host_bin();
+    let slow = run_tear_env(
+        &root,
+        &[
+            "test",
+            "--host",
+            bin.to_str().unwrap(),
+            "rust-label-cover-slow",
+            "--runs",
+            "1000",
+            "--seed",
+            "1",
+            "--time",
+            "1s",
+        ],
+        LABEL_TESTS,
+    );
+    let rep = json(&slow, 1);
+    assert_eq!(rep["status"], "fail", "{rep}");
+    assert_eq!(rep["timeBudgetReached"], true, "{rep}");
+    assert_eq!(rep["runs"], 1, "{rep}");
+    assert_eq!(rep["coverage"][0]["status"], "insufficient", "{rep}");
+    let cf = &rep["coverageFailure"];
+    assert_eq!(cf["verdict"], "insufficientCoverage", "{rep}");
+    assert_eq!(
+        cf["message"],
+        "coverage not met after 1 passing trials: never in 0.0% of trials, needs 10% (never hit)",
+        "{rep}"
+    );
+    assert!(cf.get("replayToken").is_none(), "{rep}");
+}
+
+#[test]
+fn a_zero_trial_run_reports_cover_without_failing_on_it() {
+    let project = Project::new();
+    let covered = fixtures::COUNTER
+        .replace("  check(w) {", "  check(w) {\n    w.collect(\"never\");")
+        .replace(
+            "  hosts: { counter: counterHost },",
+            "  hosts: { counter: counterHost },\n  cover: { never: 50 },",
+        );
+    assert_ne!(covered, fixtures::COUNTER);
+    project.install("covered.tear.ts", &covered);
+    let rep = json(
+        &project.tear(&["test", "covered.tear.ts", "--time", "0s"]),
+        2,
+    );
+    assert_eq!(rep["status"], "unknown", "{rep}");
+    assert_eq!(rep["runs"], 0, "{rep}");
+    assert_eq!(rep["coverage"][0]["status"], "insufficient", "{rep}");
+    assert_eq!(rep["coverage"][0]["trials"], 0, "{rep}");
+    assert_eq!(rep["labels"][0]["tag"], "never", "{rep}");
+    assert_eq!(rep["labels"][0]["trials"], 0, "{rep}");
+    assert!(rep.get("coverageFailure").is_none(), "{rep}");
+
+    // A multi-seed sweep stopped before its first seed reports the same labels and cover.
+    let seeds = json(
+        &project.tear(&["test", "covered.tear.ts", "--seeds", "1..3", "--time", "0s"]),
+        2,
+    );
+    assert_eq!(seeds["status"], "unknown", "{seeds}");
+    assert_eq!(seeds["runs"], 0, "{seeds}");
+    assert_eq!(seeds["labels"], rep["labels"], "{seeds}");
+    assert_eq!(seeds["coverage"], rep["coverage"], "{seeds}");
+    assert!(seeds.get("coverageFailure").is_none(), "{seeds}");
+
+    let human = project.tear_human(&["test", "covered.tear.ts", "--time", "0s"]);
+    assert_eq!(human.status.code(), Some(2), "{}", said(&human));
+    let text = said(&human);
+    assert!(
+        text.contains("coverage: FAIL never 0.0% < 50% (insufficient)"),
+        "{text}"
+    );
+}
+
+const SYSTEM_LABELS: &str = r#"
+import { assert, choice, test, type Choice } from "@tear/mbt";
+import { js } from "@tear/host/js";
+
+interface App { count: number }
+type Action = { op: "Inc" };
+type Act = { app: Action };
+interface State { count: number }
+
+const app = js<App, Action, { count: number }>({
+  start: async () => ({ count: 0 }),
+  act: (app) => { app.count += 1; return { count: app.count }; },
+  observe: (app) => ({ count: app.count }),
+});
+
+export default test<Act, State>({
+  id: "system-labels",
+  maxSteps: 2,
+  hosts: { app },
+  state: () => ({ count: 0 }),
+  cover: { "step": 100 },
+  choices(_w) {
+    return [choice<Act>({ app: { op: "Inc" } })];
+  },
+  act(w, action) {
+    w.hosts.app.send(action.app);
+    w.state.count += 1;
+  },
+  check(w) {
+    w.collect("step");
+    w.collect("p", "phase");
+    assert((w.snapshots.app as { count: number }).count === w.state.count, "count");
+  },
+});
+"#;
+
+const SYSTEM_LABELS_FAIL: &str = r#"
+import { assert, choice, test, type Choice } from "@tear/mbt";
+import { js } from "@tear/host/js";
+
+interface App { count: number }
+type Action = { op: "Inc" };
+type Act = { app: Action };
+
+const app = js<App, Action, { count: number }>({
+  start: async () => ({ count: 0 }),
+  act: (app) => ({ count: app.count }),
+  observe: (app) => ({ count: app.count }),
+});
+
+export default test<Act, {}>({
+  id: "system-labels-fail",
+  maxSteps: 1,
+  hosts: { app },
+  state: () => ({}),
+  cover: { "never": 0 },
+  choices(_w) {
+    return [choice<Act>({ app: { op: "Inc" } })];
+  },
+  act(w, action) {
+    w.hosts.app.send(action.app);
+  },
+  check(w) {
+    w.collect("seen");
+    assert(false, "always");
+  },
+});
+"#;
+
+#[test]
+fn system_labels_cover_zero_seed_and_failed_runs_reach_the_human_replay() {
+    let project = Project::new();
+    project.install("system-labels.system.ts", SYSTEM_LABELS);
+    project.install("system-labels-fail.system.ts", SYSTEM_LABELS_FAIL);
+
+    // A zero-seed sweep reports declared cover exactly like a single zero-trial run.
+    let one = json(
+        &project.tear(&["test", "system-labels.system.ts", "--time", "0s"]),
+        2,
+    );
+    let sweep = json(
+        &project.tear(&[
+            "test",
+            "system-labels.system.ts",
+            "--seeds",
+            "1..2",
+            "--time",
+            "0s",
+        ]),
+        2,
+    );
+    assert_eq!(one["runs"], 0, "{one}");
+    assert_eq!(sweep["runs"], 0, "{sweep}");
+    assert_eq!(sweep["labels"], one["labels"], "{sweep} vs {one}");
+    assert_eq!(sweep["coverage"], one["coverage"], "{sweep} vs {one}");
+    assert_eq!(sweep["labels"][0]["tag"], "step", "{sweep}");
+    assert_eq!(sweep["labels"][0]["trials"], 0, "{sweep}");
+    assert_eq!(sweep["coverage"][0]["status"], "insufficient", "{sweep}");
+
+    // A passing replay's human output shows boot and step labels, with categories.
+    let passed = json(
+        &project.tear(&[
+            "test",
+            "system-labels.system.ts",
+            "--runs",
+            "1",
+            "--seed",
+            "1",
+        ]),
+        0,
+    );
+    let token = passed["lastToken"].as_str().expect("lastToken").to_owned();
+    let replay = project.tear_human(&["test", "system-labels.system.ts", "--replay", &token]);
+    assert_eq!(replay.status.code(), Some(0), "{}", said(&replay));
+    let text = said(&replay);
+    assert!(text.contains("boot labels: step, phase/p"), "{text}");
+    assert!(text.contains("labels: step, phase/p"), "{text}");
+
+    // Multi-seed failedRuns counts every failing trial, so passing trials and the label
+    // summary header stay right when more than one trial fails.
+    let failed = json(
+        &project.tear(&[
+            "test",
+            "system-labels-fail.system.ts",
+            "--seeds",
+            "1..2",
+            "--runs",
+            "1",
+        ]),
+        1,
+    );
+    assert_eq!(failed["runs"], 2, "{failed}");
+    assert_eq!(failed["failedRuns"], 2, "{failed}");
+    let failed_human = project.tear_human(&[
+        "test",
+        "system-labels-fail.system.ts",
+        "--seeds",
+        "1..2",
+        "--runs",
+        "1",
+    ]);
+    assert_eq!(
+        failed_human.status.code(),
+        Some(1),
+        "{}",
+        said(&failed_human)
+    );
+    let text = said(&failed_human);
+    assert!(text.contains("labels (0 passing trials):"), "{text}");
+}
+
+#[test]
+fn collect_changes_no_token_or_steps_and_replays_twice_identically() {
+    let root = repo_root();
+    let manifest = rust_host_manifest();
+    let manifest = manifest.to_str().unwrap();
+    let args = [
+        "test",
+        manifest,
+        "--test",
+        "rust-label-toggle",
+        "--runs",
+        "4",
+        "--seed",
+        "5",
+    ];
+    let without = json(&run_tear_env(&root, &args, LABEL_TESTS), 0);
+    let with_env = [("RUST_LABEL_TESTS", "1"), ("RUST_LABEL_COLLECT", "1")];
+    let with = json(&run_tear_env(&root, &args, &with_env), 0);
+    assert!(without.get("labels").is_none(), "{without}");
+    assert!(with["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["tag"] == "toggle"));
+    assert_eq!(
+        with["lastReplayToken"], without["lastReplayToken"],
+        "{with} {without}"
+    );
+    assert_eq!(
+        with["totalSteps"], without["totalSteps"],
+        "{with} {without}"
+    );
+    assert_eq!(
+        with["seeds"][0]["lastReplayToken"], without["seeds"][0]["lastReplayToken"],
+        "{with} {without}"
+    );
+    let token = with["lastReplayToken"].as_str().unwrap();
+    let twice = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-label-toggle",
+                "--replay",
+                token,
+                "--twice",
+            ],
+            &with_env,
+        ),
+        0,
+    );
+    assert_eq!(twice["status"], "pass", "{twice}");
+    assert_eq!(twice["identical"], true, "{twice}");
+}
+
+#[test]
+fn multi_seed_labels_merge_in_seed_order_with_the_earliest_witness() {
+    let root = repo_root();
+    let manifest = rust_host_manifest();
+    let manifest = manifest.to_str().unwrap();
+    let args = [
+        "test",
+        manifest,
+        "--test",
+        "rust-labels",
+        "--seeds",
+        "1..3",
+        "--runs",
+        "2",
+    ];
+    let first = json(&run_tear_env(&root, &args, LABEL_TESTS), 0);
+    let second = json(&run_tear_env(&root, &args, LABEL_TESTS), 0);
+    assert_eq!(first["status"], "pass", "{first}");
+    assert_eq!(
+        first["labels"], second["labels"],
+        "multi-seed labels differ"
+    );
+    let labels = first["labels"].as_array().expect("labels");
+    let all = labels.iter().find(|l| l["tag"] == "all").expect("all");
+    assert_eq!(all["trials"], 6, "{all}");
+    assert_eq!(all["percent"], 100.0, "{all}");
+    // Equal witness prefixes break to the earliest seed in the run's seed order.
+    let seed1 = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-labels",
+                "--seed",
+                "1",
+                "--runs",
+                "2",
+            ],
+            LABEL_TESTS,
+        ),
+        0,
+    );
+    let seed1_all = seed1["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["tag"] == "all")
+        .unwrap()
+        .clone();
+    assert_eq!(all["witness"], seed1_all["witness"], "{all} {seed1_all}");
+    let after = labels
+        .iter()
+        .find(|l| l["tag"] == "after-step")
+        .expect("after-step");
+    assert!(
+        !after["witness"]["seed"].is_null(),
+        "merged witness keeps its seed: {after}"
+    );
+}
+
+#[test]
+fn recording_a_labeled_trial_keeps_step_and_boot_labels_and_old_manifests_load() {
+    let root = repo_root();
+    let manifest = rust_host_manifest();
+    let manifest = manifest.to_str().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let rec = dir.path().join("rec");
+    let rep = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-labels",
+                "--runs",
+                "3",
+                "--seed",
+                "1",
+                "--record",
+                rec.to_str().unwrap(),
+            ],
+            LABEL_TESTS,
+        ),
+        0,
+    );
+    assert_eq!(rep["status"], "pass", "{rep}");
+    let m: Value =
+        serde_json::from_str(&std::fs::read_to_string(rec.join("manifest.json")).unwrap()).unwrap();
+    let steps = m["steps"].as_array().expect("steps");
+    assert!(!steps.is_empty(), "{m}");
+    for step in steps {
+        let labels = step["labels"].as_array().expect("step labels");
+        assert!(labels.iter().any(|l| l["tag"] == "all"), "{step}");
+        assert!(
+            labels
+                .iter()
+                .all(|l| l.get("category").is_none() || l["tag"] == "step-phase"),
+            "{step}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|l| l["tag"] == "step-phase" && l["category"] == "phase"),
+            "{step}"
+        );
+    }
+    let boot = m["boot"]["labels"].as_array().expect("boot labels");
+    assert!(boot.iter().any(|l| l["tag"] == "boot-open"), "{m}");
+    assert!(boot.iter().any(|l| l["tag"] == "boot-check"), "{m}");
+    assert!(
+        boot.iter()
+            .any(|l| l["tag"] == "boot-phase" && l["category"] == "phase"),
+        "{m}"
+    );
+    assert!(boot.iter().all(|l| l["tag"] != "after-step"), "{m}");
+
+    // An old manifest with no labels on its steps or boot still reads and summarizes.
+    let old = dir.path().join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    let mut old_manifest = m.clone();
+    for step in old_manifest["steps"].as_array_mut().unwrap() {
+        step.as_object_mut().unwrap().remove("labels");
+    }
+    if let Some(boot) = old_manifest["boot"].as_object_mut() {
+        boot.remove("labels");
+    }
+    std::fs::write(
+        old.join("manifest.json"),
+        serde_json::to_string_pretty(&old_manifest).unwrap(),
+    )
+    .unwrap();
+    let info = json(
+        &run_tear(&root, &["view", old.to_str().unwrap(), "--info"]),
+        0,
+    );
+    assert_eq!(info["testId"], "rust-labels", "{info}");
+    assert_eq!(info["steps"], steps.len(), "{info}");
+}
+
+#[test]
 fn a_test_file_that_throws_at_load_reports_its_cause_and_exits_3() {
     // A module that connects at top level (`await db.connect()`) and is refused.
     let project = Project::new();
@@ -1957,5 +2936,162 @@ export default test({ id: "m", choices: () => [] });
         "error: service did not start",
         "{}",
         said(&out)
+    );
+}
+
+/// `tear test` with `--concurrency` (`--json` unless `human`), expected to stop as a usage error.
+fn refused_width(project: &Project, args: &[&str], human: bool, says: &str) {
+    let out = if human {
+        project.tear_human(args)
+    } else {
+        project.tear(args)
+    };
+    let text = said(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "{args:?} is a usage error, not a failing test: {text}"
+    );
+    assert!(text.contains(says), "{args:?} must say {says:?}: {text}");
+    // Refused before any trial: no test of the run printed a report, a pass included.
+    assert!(
+        out.stdout.is_empty(),
+        "{args:?}: no test runs before the refusal: {text}"
+    );
+    assert!(
+        !text.contains("tpbt1_") && !text.contains("replay:"),
+        "{args:?}: a usage error prints no replay token: {text}"
+    );
+}
+
+#[test]
+fn a_concurrency_wider_than_the_test_declares_is_refused_before_any_trial() {
+    // Wider than the test declares, the host refuses the round, and that refusal used to come back
+    // as a failing test with a replay token that "reproduced" it (#206).
+    let project = Project::new();
+    project.install("concurrency.tear.ts", fixtures::CONCURRENCY);
+    project.install("counter.tear.ts", fixtures::COUNTER);
+    assert!(
+        fixtures::CONCURRENCY.contains("concurrency: 2,")
+            && !fixtures::COUNTER.contains("concurrency"),
+        "the fixtures' declared widths changed"
+    );
+
+    let wider = r#"--concurrency 3 is wider than test "concurrency-ts" declares (2)"#;
+    for human in [false, true] {
+        refused_width(
+            &project,
+            &["test", "concurrency.tear.ts", "--concurrency", "3"],
+            human,
+            wider,
+        );
+    }
+    // A bare --concurrency means 3; a test with no `concurrency` takes none.
+    refused_width(
+        &project,
+        &["test", "counter.tear.ts", "--concurrency"],
+        false,
+        r#"--concurrency 3 is wider than test "counter-ts" declares (none)"#,
+    );
+    // Every test a directory finds is checked, and the message names the one that stops the run.
+    refused_width(
+        &project,
+        &["test", "--concurrency", "2"],
+        true,
+        r#"--concurrency 2 is wider than test "counter-ts" declares (none)"#,
+    );
+    // A Rust crate host's tests are checked against what its `describe` says.
+    let manifest = rust_host_manifest();
+    refused_width(
+        &project,
+        &["test", manifest.to_str().unwrap(), "--concurrency", "2"],
+        false,
+        r#"--concurrency 2 is wider than test "rust-counter" declares (none)"#,
+    );
+    // So is a host started with --host (the crate above built its binary).
+    let bin = rust_host_bin();
+    refused_width(
+        &project,
+        &[
+            "test",
+            "--host",
+            bin.to_str().unwrap(),
+            "--concurrency",
+            "2",
+        ],
+        false,
+        r#"--concurrency 2 is wider than test "rust-counter" declares (none)"#,
+    );
+
+    // A token found at the declared width replays at it, and is refused wider.
+    let found = json(
+        &project.tear(&[
+            "test",
+            "concurrency.tear.ts",
+            "--plant-bug",
+            "--concurrency",
+            "2",
+            "--runs",
+            "50",
+        ]),
+        1,
+    );
+    let token = found["failure"]["replayToken"].as_str().unwrap().to_owned();
+    for mode in ["--replay", "--shrink"] {
+        refused_width(
+            &project,
+            &[
+                "test",
+                "concurrency.tear.ts",
+                "--plant-bug",
+                "--concurrency",
+                "3",
+                mode,
+                &token,
+            ],
+            false,
+            wider,
+        );
+    }
+    let replayed = json(
+        &project.tear(&[
+            "test",
+            "concurrency.tear.ts",
+            "--plant-bug",
+            "--concurrency",
+            "2",
+            "--replay",
+            &token,
+        ]),
+        1,
+    );
+    assert_eq!(operator(&replayed), "assert:count-agrees", "{replayed}");
+
+    // At or below the declared width nothing is refused: the check is not a ban on the flag.
+    for (file, width) in [
+        ("concurrency.tear.ts", "2"),
+        ("concurrency.tear.ts", "1"),
+        ("counter.tear.ts", "1"),
+        ("counter.tear.ts", "0"),
+    ] {
+        let run = json(
+            &project.tear(&["test", file, "--concurrency", width, "--runs", "5"]),
+            0,
+        );
+        assert_eq!(run["status"], "pass", "{file} --concurrency {width}: {run}");
+    }
+    // Narrower than declared runs too: the width need not equal the test's.
+    let wider_test = Project::new();
+    wider_test.install(
+        "wide.tear.ts",
+        &fixtures::CONCURRENCY.replace("concurrency: 2,", "concurrency: 3,"),
+    );
+    let run = json(
+        &wider_test.tear(&["test", "wide.tear.ts", "--concurrency", "2", "--runs", "5"]),
+        0,
+    );
+    assert_eq!(
+        run["status"], "pass",
+        "--concurrency 2 under a declared 3: {run}"
     );
 }

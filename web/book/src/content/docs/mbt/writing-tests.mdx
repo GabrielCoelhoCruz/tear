@@ -308,6 +308,17 @@ check(w) {
 
 `check` is where a race is caught. A single reply can look fine while two overlapping actions leave the app in a state neither would produce alone; `check` sees the state after both. Keep it an invariant that holds at rest, not a restatement of the last reply.
 
+### Labels and coverage
+
+`check` may record labels it observes with `w.collect(tag, category?)` (category defaults to `"events"`; at most 64 distinct labels per check). `collect` is only available in `check`; calling it from `choices`, `act` or `reply` fails the trial. Declare `cover: { "rewrite-interrupted": 5 }` on `test({...})`: cover matches labels in the default `"events"` category (a label collected in another category does not satisfy it), and cover fails the test when fewer than `minPercent`% of passing trials hit the label; set it below the share you expect (`0` means at least once). Reports list each label's passing-trial count, steps and a replay witness token, and `tear test` fails with exit 1 when any cover requirement is not met, evaluated as a plain observed threshold over the trials the run ran (no statistical tolerance and no automatic run extension). Label counts and cover outcomes appear in `--json` as `labels` and `coverage`.
+
+```ts
+check(w) {
+  if (w.snapshots.store.restoring) w.collect("restore-in-flight");
+  expect(w.snapshots.store, "status").toEqual({ committed: w.state.committed, chunks: w.state.chunks });
+}
+```
+
 ## Optional state
 
 A test can keep its own small record of what should be true. It is made once at open by `state()`, lives in the host process for the trial (in the driver process for process hosts), and is updated by `act` and `reply`. `choices` and `check` read it.
@@ -383,7 +394,7 @@ FAIL test rare-path-ts (examples/rare-path-ts/rare-path.tear.ts) — 0/1 passed,
     expected: {"committed":1,"chunks":0}
     observed: {"committed":0,"chunks":0}
     at /committed: expected 1, observed 0
-    shrunk from 22 to 6 steps in 50 trials
+    shrunk from 22 to 6 steps in 56 trials
   steps:
     1. Begin
        reply: {"commands":[]}
@@ -541,6 +552,7 @@ impl Test for CounterTest {
             concurrency: None,
             allow_pending: None,
             processes: None,
+            cover: None,
         }
     }
 

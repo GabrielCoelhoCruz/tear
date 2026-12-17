@@ -1,15 +1,17 @@
 //! Configuration and report structures for guided runs.
 
+use crate::actions::ActionSummary;
 use crate::assert_diff::FieldDiff;
+use crate::labels::{CoverageOutcome, CoverageVerdict, LabelSummary};
 use crate::tape_walk::{ActionWeight, TraceStep};
 use crate::test::{assert_operators, error_origin, known_bug_origin, Name};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_pbt_core::FailureOrigin;
-use tear_protocol::Event;
+use tear_protocol::{Event, Label};
 
 /// Whether to stop starting new trials. The engine never reads a clock: its caller does, and
 /// returns true once its budget is spent (the CLI's `--time`).
@@ -284,6 +286,17 @@ pub struct GuidedStep {
     /// stream without deviations is left out.
     #[serde(rename = "schedules", skip_serializing_if = "BTreeMap::is_empty")]
     pub schedules: BTreeMap<String, crate::schedule::ScheduleLog>,
+    /// Labels this step's check collected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<Label>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Classification of why a guided run failed.
@@ -487,6 +500,9 @@ pub struct GuidedReport {
     /// The host's snapshot at quiet after open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_snapshot: Option<Value>,
+    /// Labels the boot check collected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boot_labels: Vec<Label>,
     /// Runs that failed, counting repeats of an identity already seen.
     pub failed_runs: usize,
     /// Every failing run, in run order, including those whose identity was already seen.
@@ -494,6 +510,39 @@ pub struct GuidedReport {
     /// The batch stopped for its stop callback before it ran every trial.
     #[serde(default)]
     pub stopped_early: bool,
+    /// Collected labels over passing trials, in PBT table order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<LabelSummary>,
+    /// Distinct dropped labels when the 256-key cap was reached.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub labels_dropped: usize,
+    /// The dropped count is a lower bound (the hashed set filled).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub labels_dropped_at_least: bool,
+    /// Declared cover results over passing trials.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<CoverageOutcome>,
+    /// The coverage verdict, when evaluated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_verdict: Option<CoverageVerdict>,
+    /// The coverage failure message, when the verdict is fail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_message: Option<String>,
+    /// The first unmet cover label's witness token, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_replay_token: Option<String>,
+    /// How often each choice action was offered and chosen over explored trials.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionSummary>,
+    /// Distinct dropped action tags when the 256-tag cap was reached.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub actions_dropped: usize,
+    /// The dropped count is a lower bound (the dropped-tag set filled).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub actions_dropped_at_least: bool,
+    /// Distinct dropped action tag identities, kept for merging seeds.
+    #[serde(skip)]
+    pub actions_dropped_tags: BTreeSet<String>,
 }
 
 impl GuidedReport {

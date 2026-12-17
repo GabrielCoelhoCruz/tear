@@ -62,6 +62,12 @@ data class Hello(
     val token: String? = null,
 )
 
+/** One coverage label a test requires: at least [minPercent] of passing trials must hit it. */
+data class CoverRequirement(
+    val label: String,
+    val minPercent: Double,
+)
+
 /** What a host says about one test it serves (`describe`). */
 data class TestInfo(
     val id: String,
@@ -73,6 +79,16 @@ data class TestInfo(
     val concurrency: Int? = null,
     val allowPending: Boolean? = null,
     val processes: Int? = null,
+    val cover: List<CoverRequirement>? = null,
+)
+
+/**
+ * One label a check collected. A null [category] means the default `events` category, which is
+ * omitted on the wire; any other category travels as-is.
+ */
+data class LabelWire(
+    val tag: String,
+    val category: String? = null,
 )
 
 /** One weighted choice a test offers: an exact action, or a named generator the engine draws. */
@@ -166,6 +182,7 @@ data class ReplyPayload(
     val events: List<WireEvent> = emptyList(),
     val decisions: StreamDecisions = StreamDecisions(),
     val commands: List<CommandWire> = emptyList(),
+    val labels: List<LabelWire> = emptyList(),
     val nowNs: ULong? = null,
     val state: JsonValue? = null,
 )
@@ -294,6 +311,30 @@ internal fun decimalField(
     val text = entry.asString()
         ?: refuse(requestId, "'" + name + "' must be a decimal u64 string")
     return parseDecimalField(text, name, requestId)
+}
+
+/**
+ * Validates a test's cover requirements, returning the declaration error text when invalid.
+ * Called both when tests are served (where maxSteps is checked) and by the describe encoder.
+ */
+internal fun validateCover(id: String, cover: List<CoverRequirement>?): String? {
+    if (cover.isNullOrEmpty()) return null
+    val seen = HashSet<String>()
+    for (requirement in cover) {
+        val label = requirement.label
+        if (label.isEmpty() || label.toByteArray(Charsets.UTF_8).size > 1024) {
+            return "describe result: test \"" + id + "\" cover label must be a non-empty string up to 1024 bytes"
+        }
+        if (!seen.add(label)) {
+            return "describe result: test \"" + id + "\" cover label \"" + label + "\" is given twice"
+        }
+        val percent = requirement.minPercent
+        if (!percent.isFinite() || percent < 0.0 || percent > 100.0) {
+            return "describe result: test \"" + id + "\" cover label \"" + label +
+                "\" minPercent must be finite and between 0 and 100"
+        }
+    }
+    return null
 }
 
 internal fun checkId(id: Long, requestId: Long? = id) {

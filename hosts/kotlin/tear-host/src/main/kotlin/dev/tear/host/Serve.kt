@@ -19,6 +19,7 @@ import dev.tear.host.wire.DecodedRequest
 import dev.tear.host.wire.FailureWire
 import dev.tear.host.wire.FrameReassembler
 import dev.tear.host.wire.HostErrorKind
+import dev.tear.host.wire.LabelWire
 import dev.tear.host.wire.OpenCall
 import dev.tear.host.wire.ReplyCodec
 import dev.tear.host.wire.ReplyError
@@ -30,6 +31,7 @@ import dev.tear.host.wire.WireEvent
 import dev.tear.host.wire.WireProtocolException
 import dev.tear.host.wire.WireRequest
 import dev.tear.host.wire.encodeChunkedFrame
+import dev.tear.host.wire.validateCover
 
 /** What tear's open tells a trial: the seed, the clock, the services and the directories. */
 internal data class OpenParams(
@@ -83,6 +85,9 @@ internal interface Trial {
 
     fun check(calls: List<OpenCall>, nowNs: ULong, step: Int)
 
+    /** The labels the most recent check collected, for the reply to that check or boot open. */
+    fun lastCheckLabels(): List<LabelWire>
+
     fun takeEvents(): List<HostEvent>
 
     /** The scheduling decisions made since the last reply that carried them. */
@@ -128,6 +133,8 @@ internal class GenericTrial<S>(
     private var calls: List<OpenCall> = emptyList()
     private val pendingReplies: ArrayList<Pair<Sent, JsonValue>> = ArrayList()
     private val recorder: Recorder = Recorder()
+    private val labels: LabelCollector = LabelCollector()
+    private var checkLabels: List<LabelWire> = emptyList()
     private var reportedDecisions: Int = 0
     private var reportedForced: ULong = 0uL
     private var observed: Boolean = false
@@ -345,6 +352,8 @@ internal class GenericTrial<S>(
         checkOn(step)
     }
 
+    override fun lastCheckLabels(): List<LabelWire> = checkLabels
+
     override fun takeEvents(): List<HostEvent> = recorder.takeEvents()
 
     override fun takeDecisions(): StreamDecisions {
@@ -418,7 +427,7 @@ internal class GenericTrial<S>(
         clock.drainDue(now)
     }
 
-    private fun world(step: Int): World<S> = World(
+    private fun world(step: Int, inCheck: Boolean = false): World<S> = World(
         state = state,
         step = step,
         seed = seed,
@@ -428,6 +437,8 @@ internal class GenericTrial<S>(
         snapshots = snapshots,
         calls = calls,
         recorder = recorder,
+        collector = labels,
+        inCheck = inCheck,
         services = services,
         apps = apps,
     )
@@ -479,6 +490,7 @@ internal class GenericTrial<S>(
                     ),
                 )
             } catch (error: HostError) {
+                if (error.kind == HostErrorKind.DEFECT && error.message == COLLECT_ONLY_IN_CHECK) throw error
                 throw HostError(
                     error.kind,
                     "reply to " + sent.host + " (sent in step " + sent.step + "): " + (error.message ?: ""),
@@ -496,14 +508,16 @@ internal class GenericTrial<S>(
 
     private fun checkOn(step: Int) {
         beginSchedulers(null)
+        labels.beginCheck()
         val before = progress()
         val beforeTimer = clock.nextTimerNs()
-        val world = world(step)
+        val world = world(step, inCheck = true)
         test.check(world)
         recorder.error?.let { throw TestFailure(it) }
         if (progress() > before || clock.nextTimerNs() != beforeTimer) {
             throw HostError.settleDidWork("the app did work while it was checked")
         }
+        checkLabels = labels.labels()
     }
 
     private fun settleHosts() {
@@ -883,7 +897,7 @@ internal class ServeLoop(
         opened.nowNs = request.nowNs
         session = opened
         calls = emptyList()
-        reply(opened, id, ReplyOutcome.Plain, decisions = false)
+        reply(opened, id, ReplyOutcome.Plain, decisions = false, labels = trial.lastCheckLabels())
     }
 
     private fun act(id: Long, open: Session, request: WireRequest.Act) {
@@ -989,7 +1003,7 @@ internal class ServeLoop(
         calls = request.calls
         try {
             open.trial.check(request.calls, open.nowNs, open.step)
-            reply(open, id, ReplyOutcome.Plain)
+            reply(open, id, ReplyOutcome.Plain, labels = open.trial.lastCheckLabels())
         } catch (error: Throwable) {
             reply(open, id, failureOutcome(error))
         }
@@ -1070,6 +1084,7 @@ internal class ServeLoop(
         events: Boolean = true,
         decisions: Boolean = true,
         parts: ReplyParts = finish(open, events, decisions),
+        labels: List<LabelWire> = emptyList(),
     ) {
         var final = outcome
         val failure = parts.failure
@@ -1083,6 +1098,7 @@ internal class ServeLoop(
             events = parts.events,
             decisions = parts.decisions,
             commands = commands,
+            labels = if (final is ReplyOutcome.Failed) emptyList() else labels,
             nowNs = open.nowNs,
             state = parts.state,
         )
@@ -1228,6 +1244,7 @@ private fun eraseAll(tests: List<TearTest<*>>): List<ErasedTest> {
         val hosts = test.hosts()
         require(hosts.isNotEmpty()) { "test \"" + info.id + "\" has no hosts" }
         info.maxSteps?.let { require(it > 0) { "test \"" + info.id + "\": maxSteps is 1 or more" } }
+        validateCover(info.id, info.cover)?.let { throw IllegalArgumentException(it) }
         erased.add(eraseTest(test, info.copy(hosts = hosts.keys.toList())))
     }
     return erased

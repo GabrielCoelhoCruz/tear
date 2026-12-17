@@ -5,9 +5,11 @@
 //! Every run is a [`Run`] its caller drives; [`drive`] does that over a [`HostAdapter`].
 //! Host processes, stand-in services, drivers and recordings are in `tear-run`.
 
+pub mod actions;
 pub mod assert_diff;
 pub mod gen_desc;
 pub mod guided;
+pub mod labels;
 pub mod run;
 pub mod schedule;
 pub mod services;
@@ -17,12 +19,21 @@ pub mod tape;
 pub mod tape_walk;
 pub mod test;
 
+pub use actions::{
+    merge_action_summaries, ActionMergePart, ActionSummary, ActionTally, MergedActions,
+    TrialActions, MAX_ACTION_TAGS_PER_RUN, MAX_DROPPED_ACTION_TAGS,
+};
 pub use assert_diff::{diff_pattern, diff_values, json_contains, variant_name, FieldDiff};
 pub use gen_desc::{desc_accepts, gen_from_desc};
 pub use guided::{
     replay_guided, run_guided, shrink_token, ActionWeight, BootOutcome, FailureOccurrence,
     GuidedConfig, GuidedFailure, GuidedFailureKind, GuidedReport, GuidedStep, IdentityCount, Masks,
     StepCommand, StepFailure, StepNext, StepOutcome, TestStepper,
+};
+pub use labels::{
+    cover_of, coverage_status, evaluate_coverage, format_coverage_failure, merge_label_summaries,
+    CheckPoint, CoverageOutcome, CoverageReport, CoverageStatus, CoverageTracker, CoverageVerdict,
+    LabelAggregate, LabelKey, LabelSummary, LabelWitness, MAX_DROPPED_KEYS, MAX_LABEL_KEYS_PER_RUN,
 };
 pub use run::{
     drive, Acted, Checked, ChoicesReply, HostAdapter, HostCaps, HostError, Idle, Need, Next,

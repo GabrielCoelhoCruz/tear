@@ -56,6 +56,7 @@ impl HostAdapter for BudgetHost {
                 concurrency: None,
                 allow_pending: None,
                 processes: None,
+                cover: None,
             }])),
             Need::Open { .. } => {
                 self.steps = 0;
