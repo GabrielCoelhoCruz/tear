@@ -52,6 +52,18 @@ fn sig_of(t: &StatefulTape) -> StatefulSig {
     }
 }
 
+/// Step-deletion chunk sizes: the halving sizes, plus 2 where halving skips it (runs of 6-7,
+/// 12-15, 24-31, 48-63 steps, ...), so a pair of steps that only fail together, such as a
+/// subscribe and its unsubscribe, can be deleted in one candidate.
+fn step_chunks(len: usize) -> Vec<usize> {
+    let mut chunks = halving_chunks(len);
+    if len >= 4 && !chunks.contains(&2) {
+        // Halving always ends in 1, so 2 goes just before it and the sizes stay descending.
+        chunks.insert(chunks.len() - 1, 2);
+    }
+    chunks
+}
+
 struct StatefulSession<'a, T, R> {
     best_tape: StatefulTape,
     best_value: T,
@@ -195,7 +207,7 @@ where
     }
 
     async fn pass_delete_step_chunks(&mut self) {
-        for chunk in halving_chunks(self.best_tape.steps.len()) {
+        for chunk in step_chunks(self.best_tape.steps.len()) {
             let mut start_plus = self.best_tape.steps.len().saturating_sub(chunk) + 1;
             while start_plus >= 1 && self.budget_ok() {
                 let start = start_plus - 1;
@@ -504,6 +516,30 @@ mod tests {
     use super::*;
     use crate::shrink::shrink_stateful;
     use tear_pbt_core::Span;
+
+    #[test]
+    fn step_chunks_add_two_only_where_halving_skips_it() {
+        for len in 0..=130 {
+            let halving = halving_chunks(len);
+            let chunks = step_chunks(len);
+            let added: Vec<usize> = chunks
+                .iter()
+                .copied()
+                .filter(|c| !halving.contains(c))
+                .collect();
+            let want_added = if len >= 4 && !halving.contains(&2) {
+                vec![2]
+            } else {
+                vec![]
+            };
+            assert_eq!(added, want_added, "len {len}: {chunks:?}");
+            assert_eq!(chunks.len(), halving.len() + added.len(), "len {len}");
+            assert!(
+                chunks.windows(2).all(|w| w[0] > w[1]),
+                "len {len}: sizes must stay descending: {chunks:?}"
+            );
+        }
+    }
 
     #[test]
     fn shrinking_collection_args_never_produces_out_of_bounds_spans() {

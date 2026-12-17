@@ -128,7 +128,7 @@ FAIL test rare-path-ts (examples/rare-path-ts/rare-path.tear.ts) — 0/1 passed,
   failed: assert:reply@/committed (assert)
     act assertion reply failed at step 6: expected { committed: 1, chunks: 0 }, observed { committed: 0, chunks: 0 }
     at /committed: expected 1, observed 0
-    shrunk from 22 to 6 steps in 50 trials
+    shrunk from 22 to 6 steps in 56 trials
   steps:
     …
   replay: tear test examples/rare-path-ts/rare-path.tear.ts --test rare-path-ts --plant-bug --replay tpbt1_VFBCVAEBsxiADk5zZUMGAAADAAAAAAAABAABAAIAAgAAAQEAAQAAAQUAAAAAAAADAAAAAAAABAABAAIAAgAAAQEAAQAAAgUAAAAANvs5sQ
@@ -143,7 +143,7 @@ Things change with shrinking: seeds, generated values and step count all differ 
 
 ```text
 $ tear test examples/rare-path-ts/rare-path.tear.ts --test rare-path-ts --plant-bug --shrink tpbt1_VFBCVAEDsxiADk5zZUMW…
-FAIL test rare-path-ts shrink — shrunk 22 -> 6 steps in 50 trials
+FAIL test rare-path-ts shrink — shrunk 22 -> 6 steps in 56 trials
   failed: assert:reply@/committed (assert)
     act assertion reply failed at step 6: expected { committed: 1, chunks: 0 }, observed { committed: 0, chunks: 0 }
     at /committed: expected 1, observed 0
