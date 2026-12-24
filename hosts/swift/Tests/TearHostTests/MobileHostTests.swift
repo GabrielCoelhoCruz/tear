@@ -533,6 +533,38 @@ final class MobileHostTests: XCTestCase {
         XCTAssertNil(normal.failure)
     }
 
+    /// A line that isn't UTF-8 is refused, as tear's own reader and the Kotlin host refuse it,
+    /// instead of reaching the decoder with U+FFFD in place of the bytes tear sent.
+    func testFDLineReaderRefusesALineThatIsNotUTF8() throws {
+        let prefix = Array(#"{"v":4,"id":2,"op":"act","node":"app","nowNs":"1","action":""#.utf8)
+        let suffix = Array(#"","schedules":{}}"#.utf8) + [UInt8(ascii: "\n")]
+        for bad: [UInt8] in [[0xFF], [0x80], [0xC0, 0xAF], [0xED, 0xA0, 0x80], [0xE2, 0x82], [0xF4, 0x90, 0x80, 0x80]] {
+            var fds: [Int32] = [0, 0]
+            XCTAssertEqual(socketpair(AF_UNIX, loopbackStreamType, 0, &fds), 0)
+            writeAll(fds[1], prefix + bad + suffix)
+            close(fds[1])
+            let reader = FDLineReader(fd: fds[0])
+            XCTAssertNil(reader.readLine(), "\(bad)")
+            XCTAssertTrue(reader.failure?.message.contains("not valid UTF-8") ?? false, "\(bad): \(String(describing: reader.failure))")
+            close(fds[0])
+        }
+
+        // Valid UTF-8 of every length still reads, with its bytes intact.
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, loopbackStreamType, 0, &fds), 0)
+        defer { close(fds[0]) }
+        let text = "a\u{e9}\u{20ac}\u{1F600}"
+        writeAll(fds[1], prefix + Array(text.utf8) + suffix)
+        close(fds[1])
+        let reader = FDLineReader(fd: fds[0])
+        let line = try XCTUnwrap(reader.readLine())
+        XCTAssertNil(reader.failure)
+        guard case .act(_, _, let action, _) = try decodeRequest(line).request else {
+            return XCTFail("not an act: \(line)")
+        }
+        XCTAssertEqual(action, .string(text))
+    }
+
     func testHelloLineEscapesTheHostName() throws {
         let line = helloLine(name: "ph\"one\\main")
         XCTAssertTrue(line.hasSuffix("\n"))
