@@ -402,4 +402,36 @@ mod tests {
             assert!(err.contains(expected), "{src}: {err}");
         }
     }
+
+    #[test]
+    fn keeps_a_body_inner_attribute_inside_the_generated_function() {
+        for src in [
+            "fn with_args(x: u8) { #![allow(unused_variables)] let y = x; }",
+            "fn with_cx(cx: &mut PropCx<'_>, x: u8) { #![allow(unused_variables)] let y = x; }",
+            "async fn with_async(x: u8) { #![allow(unused_variables)] let y = x; }",
+            "fn without_args() { #![allow(unused_variables)] let y = 1; }",
+        ] {
+            let func: ItemFn = syn::parse_str(src).expect("valid fn");
+            let expanded = expand_test_attr(TokenStream::new(), func).expect("expands");
+            // An inner attribute emitted among the outer ones doesn't parse as a function.
+            let generated: ItemFn = syn::parse2(expanded.clone())
+                .unwrap_or_else(|e| panic!("{src}: the expansion must parse ({e}): {expanded}"));
+            let inner: Vec<String> = generated
+                .attrs
+                .iter()
+                .filter(|a| matches!(a.style, syn::AttrStyle::Inner(_)))
+                .map(|a| {
+                    a.path()
+                        .get_ident()
+                        .map(ToString::to_string)
+                        .unwrap_or_default()
+                })
+                .collect();
+            assert_eq!(
+                inner,
+                ["allow"],
+                "{src}: the body's inner attribute is kept: {expanded}"
+            );
+        }
+    }
 }
