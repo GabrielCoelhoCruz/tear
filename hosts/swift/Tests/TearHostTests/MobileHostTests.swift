@@ -565,6 +565,44 @@ final class MobileHostTests: XCTestCase {
         XCTAssertEqual(action, .string(text))
     }
 
+    /// Served over a descriptor, an act whose action string isn't UTF-8 ends the host with that
+    /// error; it is never run with U+FFFD as its action.
+    func testServeStopsAtARequestThatIsNotUTF8() throws {
+        var input: [Int32] = [0, 0]
+        var output: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, loopbackStreamType, 0, &input), 0)
+        XCTAssertEqual(socketpair(AF_UNIX, loopbackStreamType, 0, &output), 0)
+        defer {
+            close(input[0])
+            close(output[0])
+            close(output[1])
+        }
+        let act = Array(actLine(2).utf8)
+        // The node name "app" becomes "a\xFFp": one byte that can't start a UTF-8 character.
+        let n = act.firstRange(of: Array(#""app""#.utf8))!.lowerBound + 2
+        let bad = act[..<n] + [0xFF] + act[(n + 1)...]
+        writeAll(input[1], Array((openLine(1) + "\n").utf8) + bad + [UInt8(ascii: "\n")])
+        close(input[1])
+
+        XCTAssertThrowsError(
+            try serveOnDescriptor([AnyTearTest(EchoTest())], input: input[0], output: output[0])
+        ) { error in
+            XCTAssertTrue("\(error)".contains("not valid UTF-8"), "\(error)")
+        }
+        close(output[0])
+        output[0] = -1
+        var replies: [UInt8] = []
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let got = read(output[1], &buf, buf.count)
+            if got <= 0 { break }
+            replies += buf[..<got]
+        }
+        let lines = String(decoding: replies, as: UTF8.self).split(separator: "\n")
+        XCTAssertEqual(lines.count, 1, "only the open is answered: \(lines)")
+        XCTAssertEqual(jsonObject(String(lines[0]))["id"] as? Int, 1)
+    }
+
     func testHelloLineEscapesTheHostName() throws {
         let line = helloLine(name: "ph\"one\\main")
         XCTAssertTrue(line.hasSuffix("\n"))
