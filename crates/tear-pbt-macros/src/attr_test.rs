@@ -4,6 +4,7 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::spanned::Spanned;
 use syn::{Error, FnArg, ItemFn, LitBool, LitInt, LitStr, Pat, PatType, Result, Type};
@@ -110,9 +111,14 @@ fn build_attr_defaults_expr(cfg: &TestAttrArgs, fn_name: &syn::Ident) -> TokenSt
     let filter_expr = quote! {
         ::tear_pbt::runner::derive_test_id(::core::module_path!(), ::core::stringify!(#fn_name))
     };
+    // The test id names the failure file and the replay token's identity, and leaves out a raw
+    // identifier's `r#`; the filter keeps it, as libtest names the test.
+    let unraw_name = fn_name.unraw().to_string();
     let test_id = match &cfg.id {
         Some(id_lit) => quote!(::core::option::Option::Some(::std::string::String::from(#id_lit))),
-        None => quote!(::core::option::Option::Some(#filter_expr)),
+        None => quote!(::core::option::Option::Some(
+            ::tear_pbt::runner::derive_test_id(::core::module_path!(), #unraw_name)
+        )),
     };
     let prof = match &cfg.profile {
         Some(p) => quote!(::core::option::Option::Some(::std::string::String::from(#p))),
