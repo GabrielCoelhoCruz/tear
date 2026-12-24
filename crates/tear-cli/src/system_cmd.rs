@@ -2564,7 +2564,9 @@ impl SystemOpts {
                 }
                 "--max-steps" => {
                     explore_only(flag)?;
-                    o.max_steps = Some(max_steps_flag(number("a number of steps")?)?);
+                    // 0 means the test's own maxSteps, as for a single-host test.
+                    o.max_steps =
+                        Some(max_steps_flag(number("a number of steps")?)?).filter(|&n| n > 0);
                 }
                 "--max-trials" => {
                     o.shrink.max_trials = number("a number of shrink trials")? as usize;
