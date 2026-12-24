@@ -83,6 +83,12 @@ fn failure(expected: Value, observed: Value) -> Reply {
 /// counter until tear hangs up: the Rust host of these tests, in the test process, so no fixture
 /// binary is needed.
 fn serve_counter(addr: SocketAddr, token: &str) {
+    serve_counter_with(addr, token, |line| line);
+}
+
+/// [`serve_counter`], with each reply line passed through `edit` before it is written: a host
+/// that writes frames by hand.
+fn serve_counter_with(addr: SocketAddr, token: &str, edit: fn(Vec<u8>) -> Vec<u8>) {
     let mut out = TcpStream::connect(addr).unwrap_or_else(|e| panic!("dial tear at {addr}: {e}"));
     let _ = out.set_nodelay(true);
     out.write_all(&encode_hello(&Hello::host("main").with_token(token)))
@@ -150,11 +156,13 @@ fn serve_counter(addr: SocketAddr, token: &str) {
             }
         };
         reply.id = request_id;
-        let line = encode_reply(&reply).expect("a reply");
+        let line = edit(encode_reply(&reply).expect("a reply"));
         for chunk in encode_chunked_frame(&line, request_id, limits).expect("a chunked reply") {
-            out.write_all(&chunk).unwrap();
+            if out.write_all(&chunk).is_err() {
+                return; // tear hung up, say on a frame it refused
+            }
         }
-        out.flush().unwrap();
+        let _ = out.flush();
     }
 }
 
@@ -194,6 +202,15 @@ fn read_banner(stderr: &mut BufReader<ChildStderr>) -> (SocketAddr, String) {
 /// address with the counter host, and returns that address, the exit code, stdout and the rest
 /// of stderr.
 fn run_dialed(cwd: &Path, args: &[&str]) -> (SocketAddr, i32, String, String) {
+    run_dialed_with(cwd, args, |line| line)
+}
+
+/// [`run_dialed`], with the host's reply lines passed through `edit`.
+fn run_dialed_with(
+    cwd: &Path,
+    args: &[&str],
+    edit: fn(Vec<u8>) -> Vec<u8>,
+) -> (SocketAddr, i32, String, String) {
     let mut child = Command::new(tear_bin())
         .arg("--json")
         .args(args)
@@ -204,7 +221,7 @@ fn run_dialed(cwd: &Path, args: &[&str]) -> (SocketAddr, i32, String, String) {
         .expect("start tear");
     let mut stderr = BufReader::new(child.stderr.take().expect("tear's stderr"));
     let (addr, token) = read_banner(&mut stderr);
-    let host = std::thread::spawn(move || serve_counter(addr, &token));
+    let host = std::thread::spawn(move || serve_counter_with(addr, &token, edit));
     let mut stdout = child.stdout.take().expect("tear's stdout");
     let drained = std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -238,6 +255,34 @@ fn a_standalone_tcp_listener_prints_its_port_and_runs_the_test_the_host_serves()
     assert_eq!(rep["testId"], "rust-counter", "{rep}");
     assert_eq!(rep["status"], "pass", "{rep}");
     assert_eq!(rep["passed"], 3, "{rep}");
+}
+
+/// A host that misspells a field of its decision log (`lables` for `labels`) is refused with the
+/// field's name, as an unknown field anywhere else in a reply is, instead of tear running on
+/// without the task labels the host meant to send.
+#[test]
+fn a_decision_log_with_an_unknown_field_is_a_malformed_reply() {
+    fn misspell(line: Vec<u8>) -> Vec<u8> {
+        let text = String::from_utf8(line).expect("a UTF-8 reply");
+        let edited = text.replacen(
+            r#""runtime":{"decisions":[],"forced":0}"#,
+            r#""runtime":{"decisions":[],"lables":{},"forced":0}"#,
+            1,
+        );
+        assert_ne!(edited, text, "the reply has no empty runtime log: {text}");
+        edited.into_bytes()
+    }
+    let root = repo_root();
+    let (_, code, stdout, stderr) = run_dialed_with(
+        &root,
+        &["test", "--listen", "127.0.0.1:0", "--runs", "3"],
+        misspell,
+    );
+    assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        stdout.contains("unknown field `lables`") || stderr.contains("unknown field `lables`"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
 }
 
 /// The run names the address the listener bound, not `--listen`'s value: a `127.0.0.1:0` run
