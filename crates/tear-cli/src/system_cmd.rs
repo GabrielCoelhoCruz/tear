@@ -2564,7 +2564,9 @@ impl SystemOpts {
                 }
                 "--max-steps" => {
                     explore_only(flag)?;
-                    o.max_steps = Some(max_steps_flag(number("a number of steps")?)?);
+                    // 0 means the test's own maxSteps, as for a single-host test.
+                    o.max_steps =
+                        Some(max_steps_flag(number("a number of steps")?)?).filter(|&n| n > 0);
                 }
                 "--max-trials" => {
                     o.shrink.max_trials = number("a number of shrink trials")? as usize;
@@ -3048,6 +3050,14 @@ mod tests {
             e.message,
             "--max-steps takes at most 16384 (the most steps a replay token holds), got 16385"
         );
+    }
+
+    #[test]
+    fn max_steps_zero_means_the_test_default_as_for_a_single_host_test() {
+        let o = SystemOpts::parse(SystemMode::Explore, &s(&["--max-steps", "0"])).unwrap();
+        assert_eq!(o.max_steps, None);
+        let o = SystemOpts::parse(SystemMode::Explore, &s(&["--max-steps", "1"])).unwrap();
+        assert_eq!(o.max_steps, Some(1));
     }
 
     #[test]
