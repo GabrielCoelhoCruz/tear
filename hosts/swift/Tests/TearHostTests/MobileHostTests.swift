@@ -538,15 +538,21 @@ final class MobileHostTests: XCTestCase {
     func testFDLineReaderRefusesALineThatIsNotUTF8() throws {
         let prefix = Array(#"{"v":4,"id":2,"op":"act","node":"app","nowNs":"1","action":""#.utf8)
         let suffix = Array(#"","schedules":{}}"#.utf8) + [UInt8(ascii: "\n")]
+        let valid = Array(#"{"v":4,"id":3,"op":"close"}"#.utf8) + [UInt8(ascii: "\n")]
         for bad: [UInt8] in [[0xFF], [0x80], [0xC0, 0xAF], [0xED, 0xA0, 0x80], [0xE2, 0x82], [0xF4, 0x90, 0x80, 0x80]] {
-            var fds: [Int32] = [0, 0]
-            XCTAssertEqual(socketpair(AF_UNIX, loopbackStreamType, 0, &fds), 0)
-            writeAll(fds[1], prefix + bad + suffix)
-            close(fds[1])
-            let reader = FDLineReader(fd: fds[0])
-            XCTAssertNil(reader.readLine(), "\(bad)")
-            XCTAssertTrue(reader.failure?.message.contains("not valid UTF-8") ?? false, "\(bad): \(String(describing: reader.failure))")
-            close(fds[0])
+            // A bad line ends the stream, whether a valid line follows it or it is the last,
+            // unterminated line.
+            for tail: [UInt8] in [suffix + valid, []] {
+                var fds: [Int32] = [0, 0]
+                XCTAssertEqual(socketpair(AF_UNIX, loopbackStreamType, 0, &fds), 0)
+                writeAll(fds[1], prefix + bad + tail)
+                close(fds[1])
+                let reader = FDLineReader(fd: fds[0])
+                XCTAssertNil(reader.readLine(), "\(bad)")
+                XCTAssertTrue(reader.failure?.message.contains("not valid UTF-8") ?? false, "\(bad): \(String(describing: reader.failure))")
+                XCTAssertNil(reader.readLine(), "\(bad): nothing is read after the failure")
+                close(fds[0])
+            }
         }
 
         // Valid UTF-8 of every length still reads, with its bytes intact.
@@ -578,10 +584,12 @@ final class MobileHostTests: XCTestCase {
             close(output[1])
         }
         let act = Array(actLine(2).utf8)
-        // The node name "app" becomes "a\xFFp": one byte that can't start a UTF-8 character.
-        let n = act.firstRange(of: Array(#""app""#.utf8))!.lowerBound + 2
+        // The action's key "add" becomes "a\xFFd": one byte that can't start a UTF-8 character.
+        let n = act.firstRange(of: Array(#""add""#.utf8))!.lowerBound + 2
         let bad = act[..<n] + [0xFF] + act[(n + 1)...]
-        writeAll(input[1], Array((openLine(1) + "\n").utf8) + bad + [UInt8(ascii: "\n")])
+        // A valid act and a close follow it; neither is answered.
+        let after = actLine(3) + "\n" + closeLine(4) + "\n"
+        writeAll(input[1], Array((openLine(1) + "\n").utf8) + bad + [UInt8(ascii: "\n")] + Array(after.utf8))
         close(input[1])
 
         XCTAssertThrowsError(
