@@ -402,4 +402,30 @@ mod tests {
             assert!(err.contains(expected), "{src}: {err}");
         }
     }
+
+    #[test]
+    fn a_raw_identifier_keeps_its_r_hash_in_the_filter_but_not_in_the_test_id() {
+        let func: ItemFn = syn::parse_str("fn r#match(x: u8) {}").expect("valid fn");
+        let expanded = expand_test_attr(TokenStream::new(), func)
+            .expect("expands")
+            .to_string();
+        // Each field's expression runs up to the next field.
+        let between = |from: &str, to: &str| {
+            let start = expanded
+                .find(from)
+                .unwrap_or_else(|| panic!("no {from} in: {expanded}"));
+            let len = expanded[start..].find(to).expect("the next field");
+            expanded[start..start + len].to_owned()
+        };
+        // libtest names the test `r#match`, so `cargo test r#match -- --exact` runs it.
+        assert!(
+            between("test_filter :", "package :").contains("stringify ! (r#match)"),
+            "{expanded}"
+        );
+        // The test id names the failure file and the token's identity, as before: `match`.
+        assert!(
+            between("test_id :", "test_filter :").contains("\"match\""),
+            "{expanded}"
+        );
+    }
 }
