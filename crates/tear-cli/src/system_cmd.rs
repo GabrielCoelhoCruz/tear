@@ -3051,6 +3051,14 @@ mod tests {
     }
 
     #[test]
+    fn max_steps_zero_means_the_test_default_as_for_a_single_host_test() {
+        let o = SystemOpts::parse(SystemMode::Explore, &s(&["--max-steps", "0"])).unwrap();
+        assert_eq!(o.max_steps, None);
+        let o = SystemOpts::parse(SystemMode::Explore, &s(&["--max-steps", "1"])).unwrap();
+        assert_eq!(o.max_steps, Some(1));
+    }
+
+    #[test]
     fn per_stream_schedules_parse_and_bad_ones_are_refused() {
         let o = SystemOpts::parse(
             SystemMode::Explore,

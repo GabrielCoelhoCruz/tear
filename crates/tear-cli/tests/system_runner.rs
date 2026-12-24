@@ -2033,6 +2033,48 @@ fn ergo_project() -> tempfile::TempDir {
     p
 }
 
+/// `--max-steps 0` means the test's own maxSteps, as it does for a single-host test. A system
+/// used to take it as zero steps per trial, so every trial passed without acting and a planted
+/// bug went unfound with exit 0.
+#[test]
+fn a_system_max_steps_of_zero_runs_the_test_default_and_finds_the_bug() {
+    let p = project();
+    let args = |extra: &[&'static str]| {
+        let mut a = vec![
+            "test",
+            "chat/chat.system.ts",
+            "--plant-bug",
+            "--schedule",
+            "pct",
+            "--runs",
+            "20",
+            "--seed",
+            "1",
+            "--no-shrink",
+        ];
+        a.extend(extra);
+        a
+    };
+    let (code, default) = tear(p.path(), &args(&[]));
+    assert_eq!(
+        code, 1,
+        "the planted bug is found without the flag: {default}"
+    );
+    let (code, zero) = tear(p.path(), &args(&["--max-steps", "0"]));
+    assert_eq!(code, 1, "--max-steps 0 ran no steps: {zero}");
+    assert!(zero["totalSteps"].as_u64().unwrap_or(0) > 0, "{zero}");
+    assert_eq!(
+        zero["failure"]["origin"]["operator"], "assert:busy-agrees",
+        "{zero}"
+    );
+    let token = default["failure"]["replayToken"].as_str().expect("a token");
+    assert_eq!(
+        zero["failure"]["replayToken"].as_str(),
+        Some(token),
+        "--max-steps 0 runs exactly as the test's default"
+    );
+}
+
 /// A system's --max-steps is held to the same replay-token limit as a single-host test's: above
 /// it, tear refuses the flag before starting any host instead of panicking after the first trial.
 #[test]
