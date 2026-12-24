@@ -324,7 +324,9 @@ impl Opts {
                                 "--weight expects TAG=N (e.g. Cancel=20), got {raw:?}"
                             ))
                         })?;
-                    let n: u32 = number(n, &flag)? as u32;
+                    let n = u32::try_from(number(n, &flag)?).map_err(|_| {
+                        CliError::new(format!("{flag} takes at most {}, got {n:?}", u32::MAX))
+                    })?;
                     o.weights.retain(|w| w.key != key);
                     o.weights.push(ActionWeight::new(key, n));
                 }
