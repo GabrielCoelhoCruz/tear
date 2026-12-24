@@ -83,12 +83,16 @@ fn failure(expected: Value, observed: Value) -> Reply {
 /// counter until tear hangs up: the Rust host of these tests, in the test process, so no fixture
 /// binary is needed.
 fn serve_counter(addr: SocketAddr, token: &str) {
-    serve_counter_with(addr, token, |line| line);
+    serve_counter_with(addr, token, |line| line).expect("the counter host writes every reply");
 }
 
 /// [`serve_counter`], with each reply line passed through `edit` before it is written: a host
-/// that writes frames by hand.
-fn serve_counter_with(addr: SocketAddr, token: &str, edit: fn(Vec<u8>) -> Vec<u8>) {
+/// that writes frames by hand. A failed write ends it with that error.
+fn serve_counter_with(
+    addr: SocketAddr,
+    token: &str,
+    edit: fn(Vec<u8>) -> Vec<u8>,
+) -> std::io::Result<()> {
     let mut out = TcpStream::connect(addr).unwrap_or_else(|e| panic!("dial tear at {addr}: {e}"));
     let _ = out.set_nodelay(true);
     out.write_all(&encode_hello(&Hello::host("main").with_token(token)))
@@ -158,12 +162,11 @@ fn serve_counter_with(addr: SocketAddr, token: &str, edit: fn(Vec<u8>) -> Vec<u8
         reply.id = request_id;
         let line = edit(encode_reply(&reply).expect("a reply"));
         for chunk in encode_chunked_frame(&line, request_id, limits).expect("a chunked reply") {
-            if out.write_all(&chunk).is_err() {
-                return; // tear hung up, say on a frame it refused
-            }
+            out.write_all(&chunk)?;
         }
-        let _ = out.flush();
+        out.flush()?;
     }
+    Ok(())
 }
 
 /// The address and token tear printed as
@@ -202,15 +205,17 @@ fn read_banner(stderr: &mut BufReader<ChildStderr>) -> (SocketAddr, String) {
 /// address with the counter host, and returns that address, the exit code, stdout and the rest
 /// of stderr.
 fn run_dialed(cwd: &Path, args: &[&str]) -> (SocketAddr, i32, String, String) {
-    run_dialed_with(cwd, args, |line| line)
+    let (addr, code, stdout, stderr, host) = run_dialed_with(cwd, args, |line| line);
+    host.expect("the counter host writes every reply");
+    (addr, code, stdout, stderr)
 }
 
-/// [`run_dialed`], with the host's reply lines passed through `edit`.
+/// [`run_dialed`], with the host's reply lines passed through `edit`, and how the host ended.
 fn run_dialed_with(
     cwd: &Path,
     args: &[&str],
     edit: fn(Vec<u8>) -> Vec<u8>,
-) -> (SocketAddr, i32, String, String) {
+) -> (SocketAddr, i32, String, String, std::io::Result<()>) {
     let mut child = Command::new(tear_bin())
         .arg("--json")
         .args(args)
@@ -234,8 +239,8 @@ fn run_dialed_with(
         .expect("read tear's stderr");
     let status = child.wait().expect("wait for tear");
     let stdout = String::from_utf8(drained.join().expect("join stdout")).expect("UTF-8 stdout");
-    host.join().expect("the counter host");
-    (addr, status.code().unwrap_or(-1), stdout, rest)
+    let host = host.join().expect("the counter host");
+    (addr, status.code().unwrap_or(-1), stdout, rest, host)
 }
 
 fn report(stdout: &str, stderr: &str) -> Value {
@@ -273,7 +278,8 @@ fn a_decision_log_with_an_unknown_field_is_a_malformed_reply() {
         edited.into_bytes()
     }
     let root = repo_root();
-    let (_, code, stdout, stderr) = run_dialed_with(
+    // tear hangs up after the refused reply, so the host may fail a later write: no assertion.
+    let (_, code, stdout, stderr, _) = run_dialed_with(
         &root,
         &["test", "--listen", "127.0.0.1:0", "--runs", "3"],
         misspell,

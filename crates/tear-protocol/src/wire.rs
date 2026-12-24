@@ -3486,6 +3486,19 @@ mod tests {
                     decode_request(bad.as_bytes(), Limits::default()).is_err(),
                     "{bad}"
                 );
+                // A turn carries the same schedules.
+                let turn = bad
+                    .replace(r#""op":"act""#, r#""op":"turn""#)
+                    .replace(r#""action":null"#, r#""timers":true"#);
+                assert!(
+                    decode_request(turn.as_bytes(), Limits::default()).is_err(),
+                    "{turn}"
+                );
+                let turn = good
+                    .replace(r#""op":"act""#, r#""op":"turn""#)
+                    .replace(r#""action":null"#, r#""timers":true"#);
+                decode_request(turn.as_bytes(), Limits::default())
+                    .unwrap_or_else(|e| panic!("{turn}: {e}"));
             }
             for (good, bad, field) in [
                 (
