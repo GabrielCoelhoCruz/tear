@@ -586,7 +586,7 @@ final class MobileHostTests: XCTestCase {
         let act = Array(actLine(2).utf8)
         // The action's key "add" becomes "a\xFFd": one byte that can't start a UTF-8 character.
         let n = act.firstRange(of: Array(#""add""#.utf8))!.lowerBound + 2
-        let bad = act[..<n] + [0xFF] + act[(n + 1)...]
+        let bad = Array(act[..<n] + [0xFF] + act[(n + 1)...])
         // A valid act and a close follow it; neither is answered.
         let after = actLine(3) + "\n" + closeLine(4) + "\n"
         writeAll(input[1], Array((openLine(1) + "\n").utf8) + bad + [UInt8(ascii: "\n")] + Array(after.utf8))
