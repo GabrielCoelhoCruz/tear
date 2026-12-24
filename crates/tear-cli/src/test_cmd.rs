@@ -1405,6 +1405,22 @@ mod tests {
     }
 
     #[test]
+    fn weight_above_u32_is_refused_not_wrapped() {
+        let (o, _) = Opts::parse(&s(&["--weight", "Inc=4294967295"])).unwrap();
+        assert_eq!(o.weights, [ActionWeight::new("Inc", u32::MAX)]);
+        for args in [
+            &["--weight", "Inc=4294967296"][..],
+            &["--weight=Inc=4294967296"][..],
+        ] {
+            let e = Opts::parse(&s(args)).unwrap_err();
+            assert_eq!(
+                e.message, "--weight takes at most 4294967295, got \"4294967296\"",
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn seeds_are_an_inclusive_range_or_a_single_seed() {
         let (o, _) = Opts::parse(&s(&["--seeds", "2..4"])).unwrap();
         assert_eq!(o.seeds, Some((2, 4)));
